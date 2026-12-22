@@ -1,0 +1,84 @@
+name: Build Heaven Cloud
+
+on:
+  push:
+    paths:
+      - "HeavenCloud.zip"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check zip
+        run: |
+          if [ ! -f HeavenCloud.zip ]; then echo "Envie o arquivo HeavenCloud.zip para a raiz do repositorio"; exit 1; fi
+
+      - name: Unzip project
+        run: |
+          mkdir proj
+          unzip -q HeavenCloud.zip -d proj
+          S=$(find proj -maxdepth 3 -name settings.gradle.kts | head -n1)
+          echo "ROOT=$(cd "$(dirname "$S")" && pwd)" >> "$GITHUB_ENV"
+
+      - name: Download TDLib (prebuilt)
+        run: |
+          curl -fL --retry 5 --retry-delay 3 -o td.zip https://github.com/CodexofLost/tdlib-packed/releases/download/v1.8.67/tdlib-v1.8.67.zip
+          unzip -q td.zip -d td
+          mkdir -p "$ROOT/app/src/main/jniLibs" "$ROOT/app/src/main/java"
+          cp -r td/libs/arm64-v8a td/libs/armeabi-v7a "$ROOT/app/src/main/jniLibs/"
+          cp -r td/java/* "$ROOT/app/src/main/java/"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Prepare signing key
+        env:
+          B64: ${{ secrets.KEYSTORE_BASE64 }}
+          PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$B64" ] && [ -f signing/release.keystore ]; then
+            B64=$(base64 -w0 signing/release.keystore); PASS=$(cat signing/password.txt)
+          fi
+          if [ -z "$B64" ] || [ -z "$PASS" ]; then echo "Crie os secrets KEYSTORE_BASE64 e KEYSTORE_PASSWORD"; exit 1; fi
+          P=$(printf '%s' "$PASS" | tr -d '\r\n ')
+          echo "::add-mask::$P"
+          printf '%s' "$B64" | base64 -di > "$RUNNER_TEMP/release.keystore"
+          keytool -list -keystore "$RUNNER_TEMP/release.keystore" -storepass "$P" -alias vault > /dev/null
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          echo "KEYSTORE_PASS=$P" >> "$GITHUB_ENV"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.11.1"
+
+      - name: Build APK
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: cd "$ROOT" && gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Prepare APKs
+        run: |
+          O="$ROOT/app/build/outputs/apk/release"
+          cp "$O/app-arm64-v8a-release.apk" HeavenCloud-arm64.apk
+          cp "$O/app-armeabi-v7a-release.apk" HeavenCloud-armv7.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HeavenCloud-apk
+          path: HeavenCloud-*.apk
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Heaven Cloud build ${{ github.run_number }}
+          files: HeavenCloud-*.apk
