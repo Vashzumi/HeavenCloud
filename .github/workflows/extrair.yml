@@ -1,0 +1,52 @@
+name: Extrair projeto
+
+# Sempre que um HeavenCloud.zip for enviado: abre o zip no repositório, apaga o zip e inicia a compilação.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "HeavenCloud.zip"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract zip
+        run: |
+          set -e
+          test -f HeavenCloud.zip || { echo "Nenhum HeavenCloud.zip para extrair"; exit 1; }
+          mkdir "$RUNNER_TEMP/proj"
+          unzip -q HeavenCloud.zip -d "$RUNNER_TEMP/proj"
+          S=$(find "$RUNNER_TEMP/proj" -maxdepth 3 -name settings.gradle.kts | head -n1)
+          test -n "$S"
+          # Não deixa o zip substituir o .github do repositório
+          rm -rf "$(dirname "$S")/.github"
+          # O zip traz o projeto inteiro: assim, arquivos removidos também saem do repositório
+          rm -rf app
+          cp -a "$(dirname "$S")/." .
+          rm HeavenCloud.zip
+          printf '%s\n' \
+            '# Compilação' '.gradle/' 'build/' '*.apk' '*.aab' '' \
+            '# Configuração local e chaves' 'local.properties' '.env' 'signing/' '*.jks' '*.keystore' '!app/debug.keystore' '' \
+            '# TDLib (baixado durante a compilação)' 'app/src/main/jniLibs/' 'app/src/main/java/org/drinkless/' '' \
+            '# Editor' '.idea/' '*.iml' '*.zip' > .gitignore
+
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Extrai o código do projeto"
+          git push
+
+      - name: Start build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build.yml --ref "$GITHUB_REF_NAME"
