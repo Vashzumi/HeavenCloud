@@ -1,0 +1,22 @@
+# Compilação
+.gradle/
+build/
+*.apk
+*.aab
+
+# Configuração local e chaves
+local.properties
+.env
+signing/
+*.jks
+*.keystore
+!app/debug.keystore
+
+# TDLib (baixado durante a compilação)
+app/src/main/jniLibs/
+app/src/main/java/org/drinkless/
+
+# Editor
+.idea/
+*.iml
+*.zip
