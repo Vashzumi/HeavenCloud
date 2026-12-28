@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -328,7 +329,9 @@ class Vault(private val app: Application, private val td: TdService, private val
 
     private var started = false
     private val nextId = AtomicLong(1)
-    private val upSem = Semaphore(2)
+    /** Mesma regra do download: até DL_PARALLEL envios juntos; arquivo acima de 10 MB pega todas as vagas e sobe sozinho. */
+    private val upSem = Semaphore(DL_PARALLEL)
+    private val upGate = Mutex()
     private val thumbSem = Semaphore(6)
     private val bigThumbSem = Semaphore(2) // miniaturas geradas a partir do arquivo original (grandes)
     private val thumbDir get() = File(app.cacheDir, "thumbs2")
@@ -605,11 +608,9 @@ class Vault(private val app: Application, private val td: TdService, private val
 
     private fun finishSend(oldId: Long, err: String?) {
         partWait.remove(oldId)?.let { it.complete(err); return }
-        val tr = msgToTransfer.remove(oldId)
-        if (tr == null) {
-            earlyDone[oldId] = err ?: ""
-            return
-        }
+        val tr = synchronized(msgToTransfer) {
+            msgToTransfer.remove(oldId).also { if (it == null) earlyDone[oldId] = err ?: "" }
+        } ?: return
         cleanup(tr.second)
         if (err == null) setTransfer(tr.first) { copy(progress = 1f, state = TState.Done) }
         else setTransfer(tr.first) { copy(state = TState.Failed, error = err) }
@@ -794,16 +795,34 @@ class Vault(private val app: Application, private val td: TdService, private val
 
     fun upload(uris: List<Uri>, folder: String, asFile: Boolean = false, origin: String? = null, onHandedOff: ((Uri) -> Unit)? = null) {
         val dir = normalizeFolder(folder)
-        for (uri in uris) {
-            val (name, size) = queryMeta(uri)
+        val metas = uris.map { queryMeta(it) }
+        // Uma só atualização da lista para todos os arquivos (uma por arquivo travava o app em envios grandes).
+        val first = nextId.getAndAdd(uris.size.toLong())
+        val added = uris.mapIndexed { i, uri ->
+            Transfer(first + i, metas[i].first, true, 0f, TState.Preparing, src = uri.toString(), size = metas[i].second)
+        }
+        transfers.update { l -> trimTransfers(l + added) }
+        for ((i, uri) in uris.withIndex()) {
+            val (name, size) = metas[i]
             // Pasta do celular de onde o arquivo vem (para a pesquisa "Pastas de origem").
             val org = origin ?: resolveOrigin(uri)
-            val tid = newTransfer(name, true, TState.Preparing, src = uri.toString(), size = size)
+            val tid = first + i
+            val w = if (size > DL_BIG_BYTES) DL_PARALLEL else 1
             val job = scope.launch(Dispatchers.IO) {
-                while (upPaused.value) delay(300)
-                upSem.withPermit {
+                var got = 0
+                try {
+                    while (true) {
+                        while (upPaused.value) delay(300)
+                        upGate.withLock { while (got < w) { upSem.acquire(); got++ } }
+                        if (!upPaused.value) break
+                        while (got > 0) { upSem.release(); got-- }
+                    }
                     // Maior que o limite do Telegram (2 GB) e enviado pela aba Arquivos: divide em partes.
                     if (asFile && size > PART_SIZE) uploadSplit(uri, name, size, dir, tid) else uploadOne(uri, name, dir, tid, asFile, org, onHandedOff)
+                    // A vaga só é liberada quando o arquivo termina de subir, não quando entra na fila do Telegram.
+                    transfers.first { l -> l.firstOrNull { it.id == tid }?.let { it.state == TState.Done || it.state == TState.Failed } ?: true }
+                } finally {
+                    repeat(got) { upSem.release() }
                 }
             }
             upJobs[tid] = job
@@ -1201,9 +1220,9 @@ class Vault(private val app: Application, private val td: TdService, private val
             onHandedOff?.invoke(uri)
             val c = msg.content
             if (c is TdApi.MessageDocument) fileToTransfer[c.document.document.id] = tid
-            msgToTransfer[msg.id] = tid to file
+            val early = synchronized(msgToTransfer) { msgToTransfer[msg.id] = tid to file; earlyDone.remove(msg.id) }
             setTransfer(tid) { copy(state = TState.Active) }
-            earlyDone.remove(msg.id)?.let { e -> finishSend(msg.id, e.ifEmpty { null }) }
+            early?.let { e -> finishSend(msg.id, e.ifEmpty { null }) }
         } catch (e: Throwable) {
             tmp?.let { cleanup(it) }
             if (e is kotlinx.coroutines.CancellationException) throw e
