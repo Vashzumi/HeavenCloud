@@ -22,9 +22,9 @@ Heaven Cloud stores your photos, videos and files in the **Saved Messages** of y
 
 ## Screenshots
 
-| Gallery | Files | Vault | Settings |
+| Gallery | Files | Search & Vault | Settings |
 |:---:|:---:|:---:|:---:|
-| <img src="docs/screenshots/galeria.jpg" width="200" alt="Gallery"> | <img src="docs/screenshots/arquivos.jpg" width="200" alt="Files"> | <img src="docs/screenshots/cofre.jpg" width="200" alt="Vault"> | <img src="docs/screenshots/config.jpg" width="200" alt="Settings"> |
+| <img src="docs/screenshots/galeria.png" width="200" alt="Gallery"> | <img src="docs/screenshots/arquivos.png" width="200" alt="Files"> | <img src="docs/screenshots/cofre.png" width="200" alt="Vault"> | <img src="docs/screenshots/config.png" width="200" alt="Settings"> |
 
 ## Features
 
