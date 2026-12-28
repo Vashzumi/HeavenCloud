@@ -76,19 +76,6 @@ If the app asks for an `api_id` and `api_hash`, create your own at [my.telegram.
 - The Vault protects access **inside the app only**. Anyone who gets into your Telegram account can still see the files in Saved Messages.
 - Turn on **two-step verification** on your account.
 
-## Building
-
-The APK is built with GitHub Actions. Set these repository *Secrets*:
-
-| Secret | Content |
-|---|---|
-| `KEYSTORE_BASE64` | Signing keystore in Base64 (alias `vault`) |
-| `KEYSTORE_PASSWORD` | Keystore password |
-| `TG_API_ID` | Your Telegram `api_id` |
-| `TG_API_HASH` | Your Telegram `api_hash` |
-
-Built with **Kotlin**, **Jetpack Compose** and **TDLib**.
-
 ## License
 
 Released under the [MIT](LICENSE) license.
