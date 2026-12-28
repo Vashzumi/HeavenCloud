@@ -2,8 +2,12 @@ name: Build Heaven Cloud
 
 on:
   push:
+    branches: [main]
     paths:
-      - "HeavenCloud.zip"
+      - "app/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle.properties"
   workflow_dispatch:
 
 permissions:
@@ -15,16 +19,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Check zip
-        run: |
-          if [ ! -f HeavenCloud.zip ]; then echo "Envie o arquivo HeavenCloud.zip para a raiz do repositorio"; exit 1; fi
-
-      - name: Unzip project
-        run: |
-          mkdir proj
-          unzip -q HeavenCloud.zip -d proj
-          S=$(find proj -maxdepth 3 -name settings.gradle.kts | head -n1)
-          echo "ROOT=$(cd "$(dirname "$S")" && pwd)" >> "$GITHUB_ENV"
+      - name: Set project root
+        run: echo "ROOT=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
 
       - name: Download TDLib (prebuilt)
         run: |
