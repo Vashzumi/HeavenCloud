@@ -32,10 +32,13 @@ Heaven Cloud stores your photos, videos and files in the **Saved Messages** of y
 - Photos and videos organized by date, in **mosaic** or **grid** view
 - Viewer with zoom and a built-in video player
 - Albums, favorites and tags
-- Slideshow by folder
+- **HEIC/HEIF** support for iPhone photos
+- **Story cards** at the top of the Gallery: tap one to play a slideshow of the latest photos, GIFs and videos from that phone folder
 
 ### 📁 Files
 - Folders, search, and sorting by name, date or size
+- Built-in **PDF reader**
+- **Custom folder covers**: pick any thumbnail as a folder's cover, synced across your devices
 - Move, copy, rename and share
 - Files above Telegram's size limit are **split into parts** (when uploaded from the Files tab)
 - **Trash** with restore
