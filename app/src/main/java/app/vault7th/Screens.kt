@@ -4236,10 +4236,10 @@ private fun BackupFolderCard(al: LocalAlbum, selected: Boolean, modifier: Modifi
             }
             Box(
                 Modifier.align(Alignment.TopStart).size(26.dp).clip(CircleShape)
-                    .background(if (selected) cs.primaryContainer else Color.Transparent)
-                    .border(2.dp, if (selected) cs.primaryContainer else cs.onSurfaceVariant, CircleShape),
+                    .background(if (selected) Color(0xFFAEC6EA) else Color.Transparent)
+                    .border(2.dp, if (selected) Color(0xFFAEC6EA) else cs.onSurfaceVariant, CircleShape),
                 contentAlignment = Alignment.Center,
-            ) { if (selected) Icon(Ic.Check, null, tint = cs.onPrimaryContainer, modifier = Modifier.size(18.dp)) }
+            ) { if (selected) Icon(Ic.Check, null, tint = Color(0xFF14243A), modifier = Modifier.size(18.dp)) }
         }
         Spacer(Modifier.height(10.dp))
         Text(al.name, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 6.dp))
