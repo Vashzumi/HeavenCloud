@@ -1991,8 +1991,6 @@ internal fun MediaViewer(items: List<VaultItem>, start: Int, vault: Vault, trash
         if (bottomNow > bottom) bottom = bottomNow
         // Toque na foto: esconde (ou mostra) toda a interface e as barras do sistema.
         var chrome by remember { mutableStateOf(true) }
-        var zoomHid by remember { mutableStateOf(false) } // interface escondida por causa do zoom
-        var zoomHid by remember { mutableStateOf(false) }
         val view = androidx.compose.ui.platform.LocalView.current
         val dialogWindow = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
             ?: (view as? androidx.compose.ui.window.DialogWindowProvider)?.window
@@ -2016,19 +2014,16 @@ internal fun MediaViewer(items: List<VaultItem>, start: Int, vault: Vault, trash
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (lite) 0f else 0.30f)))
             }
             // A foto ocupa a tela inteira (inclusive com zoom); o cabeçalho e os botões ficam por cima dela.
-            CompositionLocalProvider(LocalOnZoom provides { z: Boolean ->
-                if (z) { if (chrome) { zoomHid = true; chrome = false } }
-                else if (zoomHid) { zoomHid = false; chrome = true }
-            }) {
+            CompositionLocalProvider(LocalViewerPad provides PaddingValues(top = padTop, bottom = padBottom)) {
             HorizontalPager(
                 pager,
-                Modifier.fillMaxSize().padding(top = padTop, bottom = padBottom),
+                Modifier.fillMaxSize(),
                 key = { items.getOrNull(it)?.msgId ?: -it.toLong() },
             ) { page ->
                 val m = items.getOrNull(page)
                 if (m != null) ViewerPage(
                     m, vault, active = page == pager.settledPage, hold = page != pager.currentPage,
-                    chrome = chrome, controlsBottom = 0.dp, onTap = { zoomHid = false; chrome = !chrome },
+                    chrome = chrome, controlsBottom = 0.dp, onTap = { chrome = !chrome },
                 )
             }
             }
@@ -2201,7 +2196,7 @@ private fun ViewerPage(item: VaultItem, vault: Vault, active: Boolean, hold: Boo
         val f = full
         if (item.isVideo) {
             if (active) androidx.compose.runtime.key(item.msgId) { InlineVideo(item, vault, t, hold, chrome, controlsBottom, onTap) }
-            else if (t != null) AsyncImage(File(t), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            else if (t != null) AsyncImage(File(t), null, Modifier.fillMaxSize().padding(LocalViewerPad.current), contentScale = ContentScale.Fit)
         } else {
             // Pinça para dar zoom, arrastar quando ampliado e toque duplo para ampliar/voltar.
             ZoomBox(Modifier.fillMaxSize(), doubleTap = true, onTap = onTap) {
@@ -2236,7 +2231,7 @@ private fun InlineVideo(item: VaultItem, vault: Vault, thumb: String?, hold: Boo
             actions = {}, embedded = true, chrome = chrome, hold = hold, onTap = onTap,
         )
         if (!rendered || error != null) {
-            if (thumb != null) AsyncImage(File(thumb), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            if (thumb != null) AsyncImage(File(thumb), null, Modifier.fillMaxSize().padding(LocalViewerPad.current), contentScale = ContentScale.Fit)
             when {
                 error != null -> Text(error, color = Color.White, modifier = Modifier.align(Alignment.Center).padding(32.dp))
                 f == null -> DownloadRing(dl, "Baixando do Telegram…", Modifier.align(Alignment.Center))
@@ -2674,13 +2669,7 @@ private fun ZoomBox(
         return Offset(o.x.coerceIn(-mx, mx), o.y.coerceIn(-my, my))
     }
 
-    val onZoom by rememberUpdatedState(LocalOnZoom.current)
-    var wasZoomed by remember { mutableStateOf(false) }
-    LaunchedEffect(scale > 1.01f) {
-        val zoomed = scale > 1.01f
-        if (zoomed != wasZoomed) { wasZoomed = zoomed; onZoom(zoomed) }
-    }
-
+    val pad = LocalViewerPad.current
     Box(
         modifier
             .clipToBounds()
@@ -2731,7 +2720,7 @@ private fun ZoomBox(
             Modifier.fillMaxSize().graphicsLayer {
                 scaleX = scale; scaleY = scale
                 translationX = offset.x; translationY = offset.y
-            },
+            }.padding(pad),
         ) { content() }
     }
 }
@@ -2980,7 +2969,7 @@ private fun VideoPlayback(
         }
 
         AnimatedVisibility(if (embedded) chrome else controls, enter = fadeIn(tween(150)), exit = fadeOut(tween(250))) {
-            Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().padding(LocalViewerPad.current)) {
                 if (!embedded) {
                     // Vídeo levemente escurecido enquanto os controles aparecem.
                     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f)))
@@ -6050,8 +6039,6 @@ private fun LocalMediaViewer(items: List<LocalMedia>, start: Int, backed: Set<St
         if (topNow > top) top = topNow
         if (bottomNow > bottom) bottom = bottomNow
         var chrome by remember { mutableStateOf(true) }
-        var zoomHid by remember { mutableStateOf(false) } // interface escondida por causa do zoom
-        var zoomHid by remember { mutableStateOf(false) }
         val view = androidx.compose.ui.platform.LocalView.current
         val dialogWindow = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
             ?: (view as? androidx.compose.ui.window.DialogWindowProvider)?.window
@@ -6081,13 +6068,10 @@ private fun LocalMediaViewer(items: List<LocalMedia>, start: Int, backed: Set<St
                 }
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (lite) 0f else 0.30f)))
             }
-            CompositionLocalProvider(LocalOnZoom provides { z: Boolean ->
-                if (z) { if (chrome) { zoomHid = true; chrome = false } }
-                else if (zoomHid) { zoomHid = false; chrome = true }
-            }) {
-            HorizontalPager(pager, Modifier.fillMaxSize().padding(top = padTop, bottom = padBottom)) { page ->
+            CompositionLocalProvider(LocalViewerPad provides PaddingValues(top = padTop, bottom = padBottom)) {
+            HorizontalPager(pager, Modifier.fillMaxSize()) { page ->
                 val m = items.getOrNull(page)
-                if (m != null) LocalViewerPage(m, active = page == pager.settledPage, hold = page != pager.currentPage, chrome = chrome, onTap = { zoomHid = false; chrome = !chrome })
+                if (m != null) LocalViewerPage(m, active = page == pager.settledPage, hold = page != pager.currentPage, chrome = chrome, onTap = { chrome = !chrome })
             }
             }
             }
@@ -6169,7 +6153,7 @@ private fun LocalViewerPage(m: LocalMedia, active: Boolean, hold: Boolean, chrom
     Box(Modifier.fillMaxSize().pointerInput(m.isVideo) { if (m.isVideo) detectTapGestures(onTap = { onTap() }) }, contentAlignment = Alignment.Center) {
         if (m.isVideo) {
             if (active) androidx.compose.runtime.key(m.uri) { LocalInlineVideo(m, thumb, hold, chrome, onTap) }
-            else if (thumb != null) androidx.compose.foundation.Image(thumb.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            else if (thumb != null) androidx.compose.foundation.Image(thumb.asImageBitmap(), null, Modifier.fillMaxSize().padding(LocalViewerPad.current), contentScale = ContentScale.Fit)
         } else {
             // Pinça para dar zoom, arrastar quando ampliado e toque duplo para ampliar/voltar (igual ao da Galeria).
             ZoomBox(Modifier.fillMaxSize(), doubleTap = true, onTap = onTap) {
@@ -6194,7 +6178,7 @@ private fun LocalInlineVideo(m: LocalMedia, thumb: android.graphics.Bitmap?, hol
             m.uri, m.added * 1000L, 0.dp, 0.dp, onClose = {}, onRendered = { rendered = true }, onError = { playErr = it },
             actions = {}, embedded = true, chrome = chrome, hold = hold, onTap = onTap,
         )
-        if (!rendered && thumb != null) androidx.compose.foundation.Image(thumb.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        if (!rendered && thumb != null) androidx.compose.foundation.Image(thumb.asImageBitmap(), null, Modifier.fillMaxSize().padding(LocalViewerPad.current), contentScale = ContentScale.Fit)
         playErr?.let { Text(it, color = Color.White, modifier = Modifier.align(Alignment.Center).padding(32.dp)) }
     }
 }

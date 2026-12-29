@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -63,8 +64,8 @@ import java.util.Locale
 /** Borda clara nas pontas, como um vidro. */
 private val rim = Brush.linearGradient(listOf(Color.White.copy(alpha = 0.40f), Color.White.copy(alpha = 0.07f), Color.White.copy(alpha = 0.30f)))
 
-/** Zoom começou (true) ou terminou (false): o visualizador libera a tela toda. */
-val LocalOnZoom = compositionLocalOf<(Boolean) -> Unit> { {} }
+/** Espaço do topo e dos botões no visualizador: vale para a foto em repouso; com zoom ela passa por trás deles. */
+val LocalViewerPad = compositionLocalOf { PaddingValues(0.dp) }
 
 /** Conteúdo atrás do card de informações; sem ele (lista de arquivos) o card abre numa folha comum. */
 val LocalInfoBackdrop = compositionLocalOf<Backdrop?> { null }
