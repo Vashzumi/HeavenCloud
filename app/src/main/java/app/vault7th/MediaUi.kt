@@ -34,6 +34,28 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.slideInVertically
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
+import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.drawBackdrop
+import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.effects.vibrancy
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -41,12 +63,29 @@ import java.util.Locale
 /** Borda clara nas pontas, como um vidro. */
 private val rim = Brush.linearGradient(listOf(Color.White.copy(alpha = 0.40f), Color.White.copy(alpha = 0.07f), Color.White.copy(alpha = 0.30f)))
 
-/** Cápsula escura da barra de vídeo. */
+/** Zoom começou (true) ou terminou (false): o visualizador libera a tela toda. */
+val LocalOnZoom = compositionLocalOf<(Boolean) -> Unit> { {} }
+
+/** Conteúdo atrás do card de informações; sem ele (lista de arquivos) o card abre numa folha comum. */
+val LocalInfoBackdrop = compositionLocalOf<Backdrop?> { null }
+
+/** Liquid glass sobre foto/vídeo: desfoque, lente nas bordas e película escura. No modo leve fica sólido. */
 @Composable
-fun VideoBarCapsule(content: @Composable RowScope.() -> Unit) {
+private fun Modifier.liquid(backdrop: Backdrop?, shape: RoundedCornerShape, tint: Color, solid: Color): Modifier =
+    if (backdrop == null || LocalLite.current) clip(shape).background(solid).border(1.dp, rim, shape)
+    else drawBackdrop(
+        backdrop = backdrop,
+        shape = { shape },
+        effects = { vibrancy(); blur(10.dp.toPx()); lens(16.dp.toPx(), 24.dp.toPx()) },
+        onDrawSurface = { drawRect(tint) },
+    ).border(1.dp, rim, shape)
+
+/** Cápsula fina da barra de vídeo. */
+@Composable
+fun VideoBarCapsule(backdrop: Backdrop?, content: @Composable RowScope.() -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(60.dp).clip(CircleShape)
-            .background(Color(0xE6101010)).border(1.dp, rim, CircleShape).padding(horizontal = 6.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(46.dp)
+            .liquid(backdrop, CircleShape, Color.Black.copy(alpha = 0.30f), Color(0xE6101010)).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically, content = content,
     )
 }
@@ -62,18 +101,22 @@ fun fmtBarClock(ms: Long): String {
 @Composable
 fun InfoBottomSheet(dateMs: Long, onDismiss: () -> Unit, content: @Composable () -> Unit) {
     val shape = RoundedCornerShape(36.dp)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss, containerColor = Color.Transparent, dragHandle = null, tonalElevation = 0.dp,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    ) {
-        val cs = MaterialTheme.colorScheme
+    val backdrop = LocalInfoBackdrop.current
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.background.luminance() < 0.5f
+
+    @Composable
+    fun card(modifier: Modifier, onDrag: Modifier) {
         Column(
-            Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp).padding(bottom = 8.dp)
-                .clip(shape).background(cs.surfaceContainer.copy(alpha = 0.94f)).border(1.dp, rim, shape),
+            modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp).padding(bottom = 8.dp)
+                .liquid(backdrop, shape, cs.surfaceContainer.copy(alpha = if (dark) 0.62f else 0.72f), cs.surfaceContainer.copy(alpha = 0.96f))
+                .pointerInput(Unit) { detectTapGestures { } },
         ) {
-            Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 10.dp).width(36.dp).height(5.dp).clip(CircleShape).background(cs.onSurfaceVariant.copy(alpha = 0.6f)))
+            Box(onDrag.fillMaxWidth().height(24.dp), contentAlignment = Alignment.Center) {
+                Box(Modifier.width(36.dp).height(5.dp).clip(CircleShape).background(cs.onSurfaceVariant.copy(alpha = 0.6f)))
+            }
             Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Column(Modifier.padding(horizontal = 4.dp).padding(bottom = 6.dp)) {
@@ -85,6 +128,31 @@ fun InfoBottomSheet(dateMs: Long, onDismiss: () -> Unit, content: @Composable ()
                 }
                 content()
             }
+        }
+    }
+
+    if (backdrop == null) {
+        ModalBottomSheet(
+            onDismissRequest = onDismiss, containerColor = Color.Transparent, dragHandle = null, tonalElevation = 0.dp,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) { card(Modifier, Modifier) }
+        return
+    }
+    // Dentro do visualizador: o card fica na mesma janela da foto, para o vidro enxergar o que está atrás.
+    BackHandler(onBack = onDismiss)
+    val shown = remember { MutableTransitionState(false).apply { targetState = true } }
+    var drag by remember { mutableFloatStateOf(0f) }
+    BoxWithConstraints(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { onDismiss() } }) {
+        AnimatedVisibility(shown, Modifier.align(Alignment.BottomCenter), enter = slideInVertically { it }) {
+            card(
+                Modifier.heightIn(max = maxHeight * 0.85f).graphicsLayer { translationY = drag },
+                Modifier.pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragEnd = { if (drag > 80.dp.toPx()) onDismiss() else drag = 0f },
+                        onDragCancel = { drag = 0f },
+                    ) { change, amount -> change.consume(); drag = (drag + amount).coerceAtLeast(0f) }
+                },
+            )
         }
     }
 }

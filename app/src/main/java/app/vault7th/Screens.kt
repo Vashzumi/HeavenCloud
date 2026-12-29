@@ -1991,6 +1991,8 @@ internal fun MediaViewer(items: List<VaultItem>, start: Int, vault: Vault, trash
         if (bottomNow > bottom) bottom = bottomNow
         // Toque na foto: esconde (ou mostra) toda a interface e as barras do sistema.
         var chrome by remember { mutableStateOf(true) }
+        var zoomHid by remember { mutableStateOf(false) } // interface escondida por causa do zoom
+        var zoomHid by remember { mutableStateOf(false) }
         val view = androidx.compose.ui.platform.LocalView.current
         val dialogWindow = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
             ?: (view as? androidx.compose.ui.window.DialogWindowProvider)?.window
@@ -2006,12 +2008,18 @@ internal fun MediaViewer(items: List<VaultItem>, start: Int, vault: Vault, trash
         val lite = LocalLite.current
         val padTop by animateDpAsState(if (chrome) top + 56.dp else 0.dp, tween(200), label = "gtop")
         val padBottom by animateDpAsState(if (chrome) bottom + 150.dp else 0.dp, tween(200), label = "gbottom")
+        val infoBackdrop = rememberLayerBackdrop()
         Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().then(if (lite) Modifier else Modifier.layerBackdrop(infoBackdrop))) {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
                 if (!lite) ViewerBlurBackdrop(cur, vault)
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (lite) 0f else 0.30f)))
             }
             // A foto ocupa a tela inteira (inclusive com zoom); o cabeçalho e os botões ficam por cima dela.
+            CompositionLocalProvider(LocalOnZoom provides { z: Boolean ->
+                if (z) { if (chrome) { zoomHid = true; chrome = false } }
+                else if (zoomHid) { zoomHid = false; chrome = true }
+            }) {
             HorizontalPager(
                 pager,
                 Modifier.fillMaxSize().padding(top = padTop, bottom = padBottom),
@@ -2020,8 +2028,10 @@ internal fun MediaViewer(items: List<VaultItem>, start: Int, vault: Vault, trash
                 val m = items.getOrNull(page)
                 if (m != null) ViewerPage(
                     m, vault, active = page == pager.settledPage, hold = page != pager.currentPage,
-                    chrome = chrome, controlsBottom = 0.dp, onTap = { chrome = !chrome },
+                    chrome = chrome, controlsBottom = 0.dp, onTap = { zoomHid = false; chrome = !chrome },
                 )
+            }
+            }
             }
 
             val shownMs = meta?.takenMs ?: ((cur?.date ?: 0) * 1000L)
@@ -2105,11 +2115,13 @@ internal fun MediaViewer(items: List<VaultItem>, start: Int, vault: Vault, trash
                 )
             }
             }
+            if (showInfo && cur != null) CompositionLocalProvider(LocalInfoBackdrop provides if (lite) null else infoBackdrop) {
+                CompositionLocalProvider(LocalCanTag provides (!trash && LocalCanTag.current)) { InfoSheet(cur, meta, vault) { showInfo = false } }
+            }
         }
     }
 
     if (showDl) DownloadManagerDialog(vault) { showDl = false }
-    if (showInfo && cur != null) CompositionLocalProvider(LocalCanTag provides (!trash && LocalCanTag.current)) { InfoSheet(cur, meta, vault) { showInfo = false } }
 
     val del = cur
     if (confirm && del != null) {
@@ -2530,10 +2542,8 @@ private fun InfoSheet(item0: VaultItem, meta: ImgMeta?, vault: Vault, onDismiss:
     val all by vault.items.collectAsState()
     val item = all.firstOrNull { it.msgId == item0.msgId } ?: item0
     var tagging by remember { mutableStateOf(false) }
-    var renaming by remember { mutableStateOf(false) }
     val canTag = LocalCanTag.current
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     val cs = MaterialTheme.colorScheme
     if (tagging) TagSheet(listOf(item), vault) { tagging = false }
     // As duas datas: a de criação (EXIF/vídeo/`t=`) e a do envio ao cofre.
@@ -2564,10 +2574,7 @@ private fun InfoSheet(item0: VaultItem, meta: ImgMeta?, vault: Vault, onDismiss:
             }
         }
         InfoCard {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(item.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                if (canTag) IconButton(onClick = { renaming = true }) { Icon(Ic.EditO, tr("Renomear", "Rename"), tint = cs.primary) }
-            }
+            Text(item.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
             InfoLine("Heaven Cloud" + if (item.folder.isNotEmpty()) "  ·  " + item.folder.trim('/') else "")
             if (item.origin.isNotBlank()) InfoChip(tr("De ${item.origin}", "From ${item.origin}"))
             InfoLine(tr("Enviada em ", "Uploaded ") + fmtFullDateTime(item.sentAt * 1000L))
@@ -2582,22 +2589,6 @@ private fun InfoSheet(item0: VaultItem, meta: ImgMeta?, vault: Vault, onDismiss:
             else androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 ls.forEach { t -> AssistChip(onClick = { if (canTag) tagging = true }, label = { Text(t) }) }
             }
-        }
-        if (renaming) {
-            var text by remember { mutableStateOf(item.name) }
-            AlertDialog(
-                onDismissRequest = { renaming = false },
-                title = { Text(tr("Renomear", "Rename")) },
-                text = { OutlinedTextField(text, { text = it }, singleLine = true) },
-                confirmButton = {
-                    TextButton(enabled = text.isNotBlank(), onClick = {
-                        renaming = false
-                        val nm = text
-                        scope.launch { try { vault.rename(item, nm) } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr("Erro ao renomear", "Error renaming"), Toast.LENGTH_LONG).show() } }
-                    }) { Text("OK") }
-                },
-                dismissButton = { TextButton(onClick = { renaming = false }) { Text(tr("Cancelar", "Cancel")) } },
-            )
         }
     }
 }
@@ -2681,6 +2672,13 @@ private fun ZoomBox(
         val mx = boxSize.width * (sc - 1f) / 2f
         val my = boxSize.height * (sc - 1f) / 2f
         return Offset(o.x.coerceIn(-mx, mx), o.y.coerceIn(-my, my))
+    }
+
+    val onZoom by rememberUpdatedState(LocalOnZoom.current)
+    var wasZoomed by remember { mutableStateOf(false) }
+    LaunchedEffect(scale > 1.01f) {
+        val zoomed = scale > 1.01f
+        if (zoomed != wasZoomed) { wasZoomed = zoomed; onZoom(zoomed) }
     }
 
     Box(
@@ -2958,9 +2956,11 @@ private fun VideoPlayback(
     var lastScrubSeek by remember { mutableLongStateOf(0L) }
 
     Box(Modifier.fillMaxSize()) {
-        ZoomBox(Modifier.fillMaxSize(), onTap = { if (embedded) { onTap(); controls = true } else controls = !controls; touch++ }, onDoubleTapAt = onDouble) {
+        val lite = LocalLite.current
+        val barBackdrop = rememberLayerBackdrop()
+        ZoomBox(Modifier.fillMaxSize().then(if (lite) Modifier else Modifier.layerBackdrop(barBackdrop)), onTap = { if (embedded) { onTap(); controls = true } else controls = !controls; touch++ }, onDoubleTapAt = onDouble) {
             AndroidView(
-                factory = { c -> PlayerView(c).apply { this.player = player; useController = false } },
+                factory = { c -> (android.view.LayoutInflater.from(c).inflate(R.layout.player_texture, null) as PlayerView).apply { this.player = player } },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -3010,9 +3010,9 @@ private fun VideoPlayback(
                     actions { menuOpen = it }
                     val shown = scrub ?: pos
                     // ⏸  0:06  [━━━━──────]  -0:08  1×  🔊
-                    VideoBarCapsule {
+                    VideoBarCapsule(if (lite) null else barBackdrop) {
                         IconButton(onClick = { togglePlay() }) {
-                            Icon(if (isPlaying) Ic.Pause else Ic.Play, if (isPlaying) tr("Pausar", "Pause") else tr("Reproduzir", "Play"), tint = Color.White, modifier = Modifier.size(28.dp))
+                            Icon(if (isPlaying) Ic.Pause else Ic.Play, if (isPlaying) tr("Pausar", "Pause") else tr("Reproduzir", "Play"), tint = Color.White, modifier = Modifier.size(24.dp))
                         }
                         Text(fmtBarClock(shown), color = Color.White, fontSize = 14.sp, maxLines = 1)
                         VideoSeekBar(
@@ -3041,7 +3041,7 @@ private fun VideoPlayback(
                         )
                         Text(if (dur > 0) "-" + fmtBarClock(dur - shown) else "--:--", color = Color.White, fontSize = 14.sp, maxLines = 1)
                         Box(
-                            Modifier.padding(start = 6.dp).size(width = 44.dp, height = 44.dp).clip(CircleShape).clickable {
+                            Modifier.padding(start = 6.dp).size(40.dp).clip(CircleShape).clickable {
                                 speed = when (speed) { 1f -> 1.5f; 1.5f -> 2f; 2f -> 0.5f; else -> 1f }
                                 player.setPlaybackSpeed(speed)
                                 touch++
@@ -3054,7 +3054,7 @@ private fun VideoPlayback(
                             )
                         }
                         IconButton(onClick = { muted = !muted; player.volume = if (muted) 0f else 1f; touch++ }) {
-                            Icon(if (muted) Ic.VolumeOff else Ic.VolumeUp, if (muted) tr("Ativar som", "Unmute") else tr("Silenciar", "Mute"), tint = Color.White, modifier = Modifier.size(24.dp))
+                            Icon(if (muted) Ic.VolumeOff else Ic.VolumeUp, if (muted) tr("Ativar som", "Unmute") else tr("Silenciar", "Mute"), tint = Color.White, modifier = Modifier.size(21.dp))
                         }
                     }
                 }
@@ -3112,10 +3112,10 @@ private fun VideoSeekBar(
     val dur = duration.coerceAtLeast(1L)
     val frac = (drag ?: (position.toFloat() / dur)).coerceIn(0f, 1f)
     val active = drag != null
-    val trackH by animateDpAsState(if (active) 12.dp else 7.dp, tween(120), label = "sbh")
+    val trackH by animateDpAsState(if (active) 10.dp else 5.dp, tween(120), label = "sbh")
     val inset = 4.dp
     Box(
-        modifier.height(44.dp)
+        modifier.height(40.dp)
             .pointerInput(duration) {
                 if (duration <= 0) return@pointerInput
                 val pad = inset.toPx()
@@ -6050,6 +6050,8 @@ private fun LocalMediaViewer(items: List<LocalMedia>, start: Int, backed: Set<St
         if (topNow > top) top = topNow
         if (bottomNow > bottom) bottom = bottomNow
         var chrome by remember { mutableStateOf(true) }
+        var zoomHid by remember { mutableStateOf(false) } // interface escondida por causa do zoom
+        var zoomHid by remember { mutableStateOf(false) }
         val view = androidx.compose.ui.platform.LocalView.current
         val dialogWindow = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
             ?: (view as? androidx.compose.ui.window.DialogWindowProvider)?.window
@@ -6063,7 +6065,9 @@ private fun LocalMediaViewer(items: List<LocalMedia>, start: Int, backed: Set<St
         val padTop by animateDpAsState(if (chrome) top + 56.dp else 0.dp, tween(200), label = "ltop")
         val padBottom by animateDpAsState(if (chrome) bottom + 150.dp else 0.dp, tween(200), label = "lbottom")
         val lite = LocalLite.current
+        val infoBackdrop = rememberLayerBackdrop()
         Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().then(if (lite) Modifier else Modifier.layerBackdrop(infoBackdrop))) {
             Box(Modifier.fillMaxSize().background(Color.Black)) {
                 if (!lite && cur != null) {
                     val bg = localThumb(cur.uri, 256)
@@ -6077,9 +6081,15 @@ private fun LocalMediaViewer(items: List<LocalMedia>, start: Int, backed: Set<St
                 }
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (lite) 0f else 0.30f)))
             }
+            CompositionLocalProvider(LocalOnZoom provides { z: Boolean ->
+                if (z) { if (chrome) { zoomHid = true; chrome = false } }
+                else if (zoomHid) { zoomHid = false; chrome = true }
+            }) {
             HorizontalPager(pager, Modifier.fillMaxSize().padding(top = padTop, bottom = padBottom)) { page ->
                 val m = items.getOrNull(page)
-                if (m != null) LocalViewerPage(m, active = page == pager.settledPage, hold = page != pager.currentPage, chrome = chrome, onTap = { chrome = !chrome })
+                if (m != null) LocalViewerPage(m, active = page == pager.settledPage, hold = page != pager.currentPage, chrome = chrome, onTap = { zoomHid = false; chrome = !chrome })
+            }
+            }
             }
             val shownMs = (cur?.added ?: 0L) * 1000L
             AnimatedVisibility(chrome, Modifier.align(Alignment.TopStart), enter = fadeIn(), exit = fadeOut()) {
@@ -6143,9 +6153,11 @@ private fun LocalMediaViewer(items: List<LocalMedia>, start: Int, backed: Set<St
                     )
                 }
             }
+            if (showInfo && cur != null) CompositionLocalProvider(LocalInfoBackdrop provides if (lite) null else infoBackdrop) {
+                LocalInfoSheet(cur, cur.uri.toString() in backed) { showInfo = false }
+            }
         }
     }
-    if (showInfo && cur != null) LocalInfoSheet(cur, cur.uri.toString() in backed) { showInfo = false }
 }
 
 @Composable
