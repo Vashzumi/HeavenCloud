@@ -247,7 +247,7 @@ class ScrubInfo(val title: String, val subtitle: String, val cover: VaultItem?)
 @Composable
 private fun BoxScope.GridScrollbar(
     state: LazyGridState, topPad: Dp, bottomPad: Dp,
-    vault: Vault? = null, smooth: Boolean = false, resetKey: Any? = null, info: (Int) -> ScrubInfo? = { null },
+    vault: Vault? = null, smooth: Boolean = false, resetKey: Any? = null, backdrop: com.kyant.backdrop.Backdrop? = null, info: (Int) -> ScrubInfo? = { null },
 ) {
     val scope = rememberCoroutineScope()
     val cs = MaterialTheme.colorScheme
@@ -314,8 +314,8 @@ private fun BoxScope.GridScrollbar(
                     Modifier.align(Alignment.TopEnd)
                         .offset { IntOffset(-gap, (y + thumbH / 2 - bubbleH / 2).coerceAtLeast(0)) }
                         .height(76.dp)
-                        .clip(RoundedCornerShape(38.dp))
-                        .background(cs.primaryContainer)
+                        // Com fundo disponível (Galeria): o mesmo liquid glass da barra de vídeo; senão, a cor de destaque suave.
+                        .then(if (backdrop != null) Modifier.videoGlass(backdrop, RoundedCornerShape(38.dp)) else Modifier.clip(RoundedCornerShape(38.dp)).background(cs.primaryContainer))
                         .padding(start = 10.dp, end = 26.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -325,8 +325,9 @@ private fun BoxScope.GridScrollbar(
                         Spacer(Modifier.width(14.dp))
                     } else Spacer(Modifier.width(16.dp))
                     Column {
-                        Text(si.title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = cs.onPrimaryContainer, maxLines = 1)
-                        Text(si.subtitle, fontSize = 15.sp, color = cs.onPrimaryContainer.copy(alpha = 0.8f), maxLines = 1)
+                        val bubbleText = if (backdrop != null) Color.White else cs.onPrimaryContainer
+                        Text(si.title, fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = bubbleText, maxLines = 1)
+                        Text(si.subtitle, fontSize = 15.sp, color = bubbleText.copy(alpha = 0.8f), maxLines = 1)
                     }
                 }
             }
@@ -1029,7 +1030,7 @@ private fun toMosaic(rows: List<GRow>, cols: Int): List<GRow> {
 
 /** Botão flutuante que aparece ao rolar a Galeria: mostra o dia que está no topo e abre a tela de meses. */
 @Composable
-private fun DateJumpButton(hz: HazeState, state: LazyGridState, rows: List<GRow>, extra: Int, enabled: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun DateJumpButton(hz: HazeState, state: LazyGridState, rows: List<GRow>, extra: Int, enabled: Boolean, modifier: Modifier, backdrop: com.kyant.backdrop.Backdrop?, onClick: () -> Unit) {
     var show by remember { mutableStateOf(false) }
     val scrolling = state.isScrollInProgress
     LaunchedEffect(scrolling) { if (scrolling) show = true else { delay(2500); show = false } }
@@ -1050,17 +1051,17 @@ private fun DateJumpButton(hz: HazeState, state: LazyGridState, rows: List<GRow>
     val cs = MaterialTheme.colorScheme
     AnimatedVisibility(enabled && show && d != null, modifier, enter = fadeIn(), exit = fadeOut()) {
         Row(
-            Modifier.height(44.dp).glass(hz, Pill, strong = true)
+            Modifier.height(44.dp).videoGlass(backdrop, Pill)
                 .clickable(onClick = onClick).padding(start = 18.dp, end = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(last, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = cs.onSurface, maxLines = 1)
+            Text(last, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1)
             Spacer(Modifier.width(8.dp))
             androidx.compose.foundation.Canvas(Modifier.size(14.dp)) {
                 val stroke = 2.dp.toPx()
                 val mid = Offset(size.width / 2f, size.height * 0.68f)
-                drawLine(cs.onSurface, Offset(size.width * 0.15f, size.height * 0.35f), mid, stroke, androidx.compose.ui.graphics.StrokeCap.Round)
-                drawLine(cs.onSurface, mid, Offset(size.width * 0.85f, size.height * 0.35f), stroke, androidx.compose.ui.graphics.StrokeCap.Round)
+                drawLine(Color.White, Offset(size.width * 0.15f, size.height * 0.35f), mid, stroke, androidx.compose.ui.graphics.StrokeCap.Round)
+                drawLine(Color.White, mid, Offset(size.width * 0.85f, size.height * 0.35f), stroke, androidx.compose.ui.graphics.StrokeCap.Round)
             }
         }
     }
@@ -1529,22 +1530,27 @@ private fun CategoryRow(cats: List<GCat>, vault: Vault, onPick: (String) -> Unit
             else real ?: newest
         }
         val ic = Ic.Folder
+        val lite = LocalLite.current
+        // A capa é o "fundo" que o vidro do ícone e do título refrata (o vidro fica fora da camada gravada).
+        val cardBackdrop = rememberLayerBackdrop()
+        val gb = if (lite) null else cardBackdrop
         Box(
             Modifier.width(176.dp).height(190.dp).clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
                 .clickable { onPick(c.id) },
         ) {
-            if (cover != null) CoverImage(cover, vault, Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().then(if (lite) Modifier else Modifier.layerBackdrop(cardBackdrop))) {
+                if (cover != null) CoverImage(cover, vault, Modifier.fillMaxSize())
+            }
             Box(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.55f)
-                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f)))),
-            )
-            Box(
-                Modifier.align(Alignment.TopStart).padding(12.dp).size(34.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.4f)),
+                Modifier.align(Alignment.TopStart).padding(12.dp).size(34.dp).videoGlass(gb, CircleShape),
                 contentAlignment = Alignment.Center,
             ) { Icon(ic, null, tint = Color.White, modifier = Modifier.size(19.dp)) }
-            Column(Modifier.align(Alignment.BottomStart).padding(start = 16.dp, end = 12.dp, bottom = 14.dp)) {
-                Text(c.label, fontSize = 18.sp, fontWeight = FontWeight.Medium, color = Color.White, maxLines = 1, softWrap = false)
-                Text(c.sub.ifEmpty { if (c.items.size == 1) "1 item" else "${c.items.size} " + tr("itens", "items") }, fontSize = 12.sp, color = Color.White.copy(alpha = 0.85f), maxLines = 1, softWrap = false)
+            Column(
+                Modifier.align(Alignment.BottomStart).padding(start = 10.dp, end = 10.dp, bottom = 10.dp).widthIn(max = 156.dp)
+                    .videoGlass(gb, RoundedCornerShape(20.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
+            ) {
+                Text(c.label, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(c.sub.ifEmpty { if (c.items.size == 1) "1 item" else "${c.items.size} " + tr("itens", "items") }, fontSize = 12.sp, color = Color.White.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
       }
@@ -1587,6 +1593,7 @@ fun GalleryScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs
     BackHandler(enabled = selecting) { selected = emptySet() }
     fun toggle(id: Long) { selected = if (id in selected) selected - id else selected + id }
     val pull = rememberPullToRefreshState()
+    val gridBackdrop = rememberLayerBackdrop() // a grade é o "fundo" que o vidro da bolha de data refrata
 
     // Cards do topo da Galeria: até 6 pastas do celular (pasta de origem), cada uma com as últimas fotos enviadas dela.
     // Ao tocar, abre a tela de slides com essas fotos.
@@ -1670,7 +1677,7 @@ fun GalleryScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs
         LazyVerticalGrid(
             columns = GridCells.Fixed(cols),
             state = gridState,
-            modifier = Modifier.fillMaxSize().nestedScroll(chromeConn).vaultHazeSource(hz).pinchColumns({ cols }) { cols = it },
+            modifier = Modifier.fillMaxSize().then(if (LocalLite.current) Modifier else Modifier.layerBackdrop(gridBackdrop)).nestedScroll(chromeConn).vaultHazeSource(hz).pinchColumns({ cols }) { cols = it },
             contentPadding = PaddingValues(top = top + 12.dp, bottom = bottom + 170.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -1727,13 +1734,13 @@ fun GalleryScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs
                 }
             }
         }
-        GridScrollbar(gridState, top + 12.dp, bottom + 170.dp, vault) { idx ->
+        GridScrollbar(gridState, top + 12.dp, bottom + 170.dp, vault, backdrop = if (LocalLite.current) null else gridBackdrop) { idx ->
             val extra = (if (cat.isEmpty() && query.isNotBlank()) 0 else 1) + 1 // +1: a barra de pesquisa do topo
             val i = (idx - extra).coerceIn(0, (shownRows.size - 1).coerceAtLeast(0))
             months.at(i)
         }
         val extraTop = if (cat.isEmpty() && query.isNotBlank()) 1 else 2
-        DateJumpButton(hz, gridState, shownRows, extraTop, !selecting, Modifier.align(Alignment.TopCenter).padding(top = top + 8.dp)) { monthsOpen = true }
+        DateJumpButton(hz, gridState, shownRows, extraTop, !selecting, Modifier.align(Alignment.TopCenter).padding(top = top + 8.dp), if (LocalLite.current) null else gridBackdrop) { monthsOpen = true }
         AnimatedVisibility(
             selecting, Modifier.align(Alignment.TopCenter),
             enter = slideInVertically { -it } + fadeIn(), exit = slideOutVertically { -it } + fadeOut(),
@@ -2033,7 +2040,7 @@ internal fun MediaViewer(items: List<VaultItem>, start: Int, vault: Vault, trash
             AnimatedVisibility(chrome, Modifier.align(Alignment.TopStart), enter = fadeIn(), exit = fadeOut()) {
             // Topo: voltar à esquerda e informações à direita, em cápsulas escuras translúcidas; data e hora centralizadas.
             Box(Modifier.fillMaxWidth().padding(top = top).height(56.dp).padding(horizontal = 10.dp)) {
-                val capsule = Modifier.height(44.dp).glassCardDark(Pill)
+                val capsule = Modifier.height(44.dp).videoGlass(if (lite) null else infoBackdrop, Pill)
                 Row(capsule.align(Alignment.CenterStart).widthIn(min = 56.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onClose) { Icon(Ic.Back, tr("Voltar", "Back"), tint = Color.White) }
                 }
@@ -2090,6 +2097,7 @@ internal fun MediaViewer(items: List<VaultItem>, start: Int, vault: Vault, trash
                 val fav = cur?.fav == true
                 val canAct = cur != null && !busy
                 ViewerActionBar(
+                    if (lite) null else infoBackdrop,
                     if (trash) listOf(
                         ViewerAct(Ic.History, tr("Restaurar", "Restore"), canAct) { cur?.let { vault.restoreFromTrash(listOf(it)) } },
                         ViewerAct(Ic.Delete, tr("Excluir de vez", "Delete permanently"), canAct) { confirm = true },
@@ -2139,7 +2147,7 @@ private class ViewerAct(val icon: ImageVector, val label: String, val enabled: B
 
 /** Barra de ações do visualizador: segmentos escuros translúcidos lado a lado (pontas arredondadas, cantos internos pequenos). */
 @Composable
-private fun ViewerActionBar(acts: List<ViewerAct>) {
+private fun ViewerActionBar(backdrop: com.kyant.backdrop.Backdrop?, acts: List<ViewerAct>) {
     Row(Modifier.fillMaxWidth().height(52.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
         Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             acts.forEachIndexed { i, a ->
@@ -2150,7 +2158,7 @@ private fun ViewerActionBar(acts: List<ViewerAct>) {
                     topEnd = if (i == acts.lastIndex) outer else inner, bottomEnd = if (i == acts.lastIndex) outer else inner,
                 )
                 Box(
-                    Modifier.size(width = 52.dp, height = 48.dp).glassCardDark(shape)
+                    Modifier.size(width = 52.dp, height = 48.dp).videoGlass(backdrop, shape)
                         .clickable(enabled = a.enabled, onClick = a.onClick),
                     contentAlignment = Alignment.Center,
                 ) { Icon(a.icon, a.label, tint = a.tint.copy(alpha = if (a.enabled) 1f else 0.4f), modifier = Modifier.size(22.dp)) }
@@ -2811,7 +2819,9 @@ private fun VideoActions(item: VaultItem, vault: Vault, onDelete: () -> Unit, mo
             busy = false
         }
     }
-    Row(modifier.fillMaxWidth().height(56.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+    val glassBackdrop = LocalGlassBackdrop.current
+    Box(modifier.fillMaxWidth().height(56.dp), contentAlignment = Alignment.Center) {
+    Row(Modifier.height(48.dp).videoGlass(glassBackdrop, Pill).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(enabled = !busy, onClick = {
             Toast.makeText(ctx, "Baixando… acompanhe no botão de downloads", Toast.LENGTH_SHORT).show()
             vault.downloadToDevice(listOf(live))
@@ -2822,6 +2832,7 @@ private fun VideoActions(item: VaultItem, vault: Vault, onDelete: () -> Unit, mo
         IconButton(enabled = !busy, onClick = onDelete) { Icon(Ic.Delete, tr("Excluir", "Delete"), tint = Color.White) }
         IconButton(enabled = !busy, onClick = { external(true) }) { Icon(Ic.Share, tr("Compartilhar", "Share"), tint = Color.White) }
         IconButton(enabled = !busy, onClick = { external(false) }) { Icon(Ic.OpenNew, "Abrir em outro app", tint = Color.White) }
+    }
     }
 }
 
@@ -2978,24 +2989,20 @@ private fun VideoPlayback(
                         Modifier.align(Alignment.TopStart).fillMaxWidth().padding(top = top).height(56.dp).padding(horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        IconButton(onClick = onClose) { Icon(Ic.Back, null, tint = Color.White) }
-                        Column(Modifier.padding(start = 4.dp, end = 16.dp)) {
+                        Box(Modifier.height(44.dp).widthIn(min = 56.dp).videoGlass(if (lite) null else barBackdrop, Pill), contentAlignment = Alignment.Center) {
+                            IconButton(onClick = onClose) { Icon(Ic.Back, null, tint = Color.White) }
+                        }
+                        Column(Modifier.padding(start = 10.dp, end = 16.dp)) {
                             Text(fmtLongDay(dateMs), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             Text(fmtTime(dateMs), color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, maxLines = 1)
                         }
                     }
                 }
-                // Botão grande no centro: círculo branco com ícone preto.
-                if (!embedded || controls || !isPlaying) Box(
-                    Modifier.align(Alignment.Center).size(76.dp).clip(CircleShape).background(Color.White).clickable { togglePlay() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (buffering && !ended) CircularProgressIndicator(Modifier.size(76.dp), color = Color.Black.copy(alpha = 0.35f), strokeWidth = 3.dp)
-                    Icon(if (isPlaying) Ic.Pause else Ic.Play, if (isPlaying) "Pausar" else "Reproduzir", tint = Color.Black, modifier = Modifier.size(40.dp))
-                }
+                // Sem o botão grande do meio: pausar/continuar fica só na barra de baixo. Aqui sobra apenas o aviso de carregamento.
+                if (buffering && !ended) CircularProgressIndicator(Modifier.align(Alignment.Center).size(44.dp), color = Color.White, strokeWidth = 3.dp)
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = if (embedded) bottom + LocalViewerPad.current.calculateBottomPadding() else bottom + 12.dp)) {
                     // Ações fixas acima da barra de progresso (mesmo estilo da foto).
-                    actions { menuOpen = it }
+                    CompositionLocalProvider(LocalGlassBackdrop provides (if (lite) null else barBackdrop)) { actions { menuOpen = it } }
                     val shown = scrub ?: pos
                     // ⏸  0:06  [━━━━──────]  -0:08  1×  🔊
                     VideoBarCapsule(if (lite) null else barBackdrop) {
@@ -6094,7 +6101,7 @@ private fun LocalMediaViewer(items: List<LocalMedia>, start: Int, backed: Set<St
             val shownMs = (cur?.added ?: 0L) * 1000L
             AnimatedVisibility(chrome, Modifier.align(Alignment.TopStart), enter = fadeIn(), exit = fadeOut()) {
                 Box(Modifier.fillMaxWidth().padding(top = top).height(56.dp).padding(horizontal = 10.dp)) {
-                    val capsule = Modifier.height(44.dp).widthIn(min = 56.dp).glassCardDark(Pill)
+                    val capsule = Modifier.height(44.dp).widthIn(min = 56.dp).videoGlass(if (lite) null else infoBackdrop, Pill)
                     Box(capsule.align(Alignment.CenterStart), contentAlignment = Alignment.Center) {
                         IconButton(onClick = onClose) { Icon(Ic.Back, tr("Voltar", "Back"), tint = Color.White) }
                     }
@@ -6143,6 +6150,7 @@ private fun LocalMediaViewer(items: List<LocalMedia>, start: Int, backed: Set<St
                     val isBacked = cur != null && cur.uri.toString() in backed
                     val accentColor = MaterialTheme.colorScheme.primary
                     ViewerActionBar(
+                        if (lite) null else infoBackdrop,
                         listOf(
                             ViewerAct(if (isBacked) Ic.Cloud else Ic.Upload, tr("Enviar", "Upload"), cur != null, if (isBacked) accentColor else Color.White) {
                                 if (!isBacked) cur?.let { onUpload(it); Toast.makeText(ctx, tr("Enviando… acompanhe em Transferências", "Uploading… follow it in Transfers"), Toast.LENGTH_SHORT).show() }

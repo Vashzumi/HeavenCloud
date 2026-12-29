@@ -82,6 +82,14 @@ private fun Modifier.liquid(backdrop: Backdrop?, shape: RoundedCornerShape, tint
         onDrawSurface = { drawRect(tint) },
     ).border(1.dp, rim, shape)
 
+/** Liquid glass escuro (o mesmo da barra de vídeo) para botões e cápsulas sobre foto/vídeo; [backdrop] = o conteúdo atrás. */
+@Composable
+fun Modifier.videoGlass(backdrop: Backdrop?, shape: RoundedCornerShape): Modifier =
+    liquid(backdrop, shape, SolidColor(Color.Black.copy(alpha = 0.30f)), Color(0xE6101010))
+
+/** Conteúdo atrás dos botões do player (vídeo), para o vidro das ações do rodapé. */
+val LocalGlassBackdrop = compositionLocalOf<Backdrop?> { null }
+
 /** Cápsula fina da barra de vídeo. */
 @Composable
 fun VideoBarCapsule(backdrop: Backdrop?, content: @Composable RowScope.() -> Unit) {
