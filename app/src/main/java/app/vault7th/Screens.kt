@@ -2241,6 +2241,8 @@ private fun InlineVideo(item: VaultItem, vault: Vault, thumb: String?, hold: Boo
     val dl by produceState(0f, item.fileId) { vault.fileProgress(item.fileId, item.size).collect { value = it } }
     val f = result?.getOrNull()
     val error = playErr ?: result?.exceptionOrNull()?.let { it.message ?: "Não foi possível abrir o vídeo" }
+    // Vídeo que já está no aparelho abre em instantes: o anel de "Baixando/Preparando" só aparece se a espera passar de ~0,5 s.
+    val showRing by produceState(false, item.msgId) { kotlinx.coroutines.delay(500); value = true }
     Box(Modifier.fillMaxSize()) {
         if (f != null) VideoPlayback(
             Uri.fromFile(f), item.date * 1000L, 0.dp, controlsBottom, onClose = {}, onRendered = { rendered = true }, onError = { playErr = it },
@@ -2250,6 +2252,7 @@ private fun InlineVideo(item: VaultItem, vault: Vault, thumb: String?, hold: Boo
             if (thumb != null) AsyncImage(File(thumb), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             when {
                 error != null -> Text(error, color = Color.White, modifier = Modifier.align(Alignment.Center).padding(32.dp))
+                !showRing -> {}
                 f == null -> DownloadRing(dl, "Baixando do Telegram…", Modifier.align(Alignment.Center))
                 else -> DownloadRing(null, "Preparando vídeo…", Modifier.align(Alignment.Center))
             }
@@ -2749,6 +2752,8 @@ private fun VideoPlayerDialog(item: VaultItem, vault: Vault, onClose: () -> Unit
     var playErr by remember { mutableStateOf<String?>(null) }
     var rendered by remember(item.msgId) { mutableStateOf(false) }
     val dl by produceState(0f, item.fileId) { vault.fileProgress(item.fileId, item.size).collect { value = it } }
+    // Vídeo já no aparelho: não mostra o anel de "Baixando" nos primeiros ~0,5 s.
+    val showRing by produceState(false, item.msgId) { kotlinx.coroutines.delay(500); value = true }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var confirmDel by remember { mutableStateOf(false) }
@@ -2773,6 +2778,7 @@ private fun VideoPlayerDialog(item: VaultItem, vault: Vault, onClose: () -> Unit
                     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
                     when {
                         playErr != null -> Text(playErr!!, color = Color.White, modifier = Modifier.align(Alignment.Center).padding(32.dp))
+                        !showRing && playErr == null -> {}
                         r == null -> DownloadRing(
                             dl,
                             "Baixando do Telegram…" + if (item.size > 0 && dl > 0f) "\n${fmtSize((item.size * dl).toLong())} de ${fmtSize(item.size)}" else "",
@@ -4801,7 +4807,7 @@ private fun SubPage(page: MenuPage, app: VaultApp, accent: Int, onAccent: (Int) 
             MenuPage.About -> Column(Modifier.verticalScroll(rememberScrollState())) {
                 SettingsLabel(tr("Aplicativo", "App"))
                 SettingsCard { Column(Modifier.padding(16.dp)) {
-                Text("Heaven Cloud 1.0 estável", fontSize = 18.sp)
+                Text("Heaven Cloud 1.1 estável", fontSize = 18.sp)
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "Seus arquivos ficam nas Mensagens salvas da sua conta do Telegram. As pastas são virtuais: ficam guardadas na legenda de cada arquivo (ex.: /Filmes). " +

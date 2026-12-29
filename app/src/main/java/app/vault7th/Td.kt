@@ -217,7 +217,7 @@ class TdService(private val app: Application, private val prefs: Prefs) {
                 p.systemLanguageCode = "pt"
                 p.deviceModel = Build.MODEL ?: "Android"
                 p.systemVersion = Build.VERSION.RELEASE ?: ""
-                p.applicationVersion = "1.0"
+                p.applicationVersion = "1.1"
                 client?.send(p, Client.ResultHandler { r ->
                     if (r is TdApi.Error) auth.value = AuthState.Unsupported("Erro TDLib: ${r.message}")
                 })
