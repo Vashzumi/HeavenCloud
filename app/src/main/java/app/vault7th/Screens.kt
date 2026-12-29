@@ -2524,63 +2524,82 @@ private fun readImgMeta(f: File): ImgMeta {
     return ImgMeta(w, h, taken)
 }
 
-@Composable
-private fun InfoRow(label: String, value: String) {
-    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-        Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(value, fontSize = 16.sp)
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InfoSheet(item0: VaultItem, meta: ImgMeta?, vault: Vault, onDismiss: () -> Unit) {
     val all by vault.items.collectAsState()
     val item = all.firstOrNull { it.msgId == item0.msgId } ?: item0
     var tagging by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
     val canTag = LocalCanTag.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val cs = MaterialTheme.colorScheme
     if (tagging) TagSheet(listOf(item), vault) { tagging = false }
-    GlassAlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = { TextButton(onClick = onDismiss) { Text(tr("Fechar", "Close")) } },
-        title = { Text(tr("Informações", "Details")) },
-        text = {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-            InfoRow("Nome", item.name)
-            // As duas datas: a de criação (EXIF/vídeo/`t=`) e a do envio ao cofre.
-            val createdMs = meta?.takenMs ?: if (item.date != item.sentAt) item.date * 1000L else null
-            if (createdMs != null) InfoRow(if (item.isVideo) "Gravado em" else "Criada em", fmtFullDateTime(createdMs))
-            InfoRow("Enviada em", fmtFullDateTime(item.sentAt * 1000L))
+    // As duas datas: a de criação (EXIF/vídeo/`t=`) e a do envio ao cofre.
+    val createdMs = meta?.takenMs ?: if (item.date != item.sentAt) item.date * 1000L else null
+    val shownMs = createdMs ?: (item.sentAt * 1000L)
+    InfoBottomSheet(shownMs, onDismiss) {
+        InfoCard {
+            InfoHead(if (item.isVideo) Ic.Play else Ic.Image, typeLabel(item.mime, item.name))
+            val parts = ArrayList<String>()
             if (meta != null && meta.w > 0 && meta.h > 0) {
+                parts.add("${meta.w} × ${meta.h}")
                 val mp = meta.w.toLong() * meta.h / 1_000_000.0
-                InfoRow("Dimensões", "${meta.w} × ${meta.h}" + if (mp >= 0.1) "  ·  ${"%.1f".format(mp)} MP" else "")
+                if (mp >= 0.1) parts.add("${"%.1f".format(mp)} MP")
             }
-            InfoRow("Tamanho", fmtSize(item.size))
-            if (item.mime.isNotBlank()) InfoRow("Tipo", item.mime)
-            if (item.isVideo && item.duration > 0) InfoRow("Duração", fmtDuration(item.duration))
-            if (item.folder.isNotEmpty()) InfoRow("Pasta", item.folder)
-            if (item.geo.isNotEmpty()) {
-                val ictx = LocalContext.current
-                InfoRow("Localização", item.geo.replace(",", ", "))
+            parts.add(fmtSize(item.size))
+            if (item.isVideo && item.duration > 0) parts.add(fmtDuration(item.duration))
+            InfoLine(parts.joinToString("  ·  "))
+        }
+        if (item.geo.isNotEmpty()) InfoCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Ic.Place, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(22.dp))
+                Text(item.geo.replace(",", ", "), fontSize = 15.sp, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
                 TextButton(onClick = {
                     val q = Uri.parse("geo:${item.geo}?q=${item.geo}")
-                    runCatching { ictx.startActivity(Intent(Intent.ACTION_VIEW, q).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                        .onFailure { runCatching { ictx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=${item.geo}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
-                }) { Text("Abrir no mapa") }
+                    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, q).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                        .onFailure { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=${item.geo}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
+                }) { Text(tr("Abrir no mapa", "Open map")) }
             }
-            Spacer(Modifier.height(8.dp))
+        }
+        InfoCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(item.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (canTag) IconButton(onClick = { renaming = true }) { Icon(Ic.EditO, tr("Renomear", "Rename"), tint = cs.primary) }
+            }
+            InfoLine("Heaven Cloud" + if (item.folder.isNotEmpty()) "  ·  " + item.folder.trim('/') else "")
+            if (item.origin.isNotBlank()) InfoChip(tr("De ${item.origin}", "From ${item.origin}"))
+            InfoLine(tr("Enviada em ", "Uploaded ") + fmtFullDateTime(item.sentAt * 1000L))
+        }
+        InfoCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(tr("Etiquetas", "Tags"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                if (LocalCanTag.current) TextButton(onClick = { tagging = true }) { Text(tr("Editar", "Edit")) }
+                if (canTag) TextButton(onClick = { tagging = true }) { Text(tr("Editar", "Edit")) }
             }
             val ls = splitLabels(item.labels)
-            if (ls.isEmpty()) Text(tr("Nenhuma etiqueta ainda.", "No tags yet."), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (ls.isEmpty()) InfoLine(tr("Nenhuma etiqueta ainda.", "No tags yet."))
             else androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 ls.forEach { t -> AssistChip(onClick = { if (canTag) tagging = true }, label = { Text(t) }) }
             }
         }
-        },
-    )
+        if (renaming) {
+            var text by remember { mutableStateOf(item.name) }
+            AlertDialog(
+                onDismissRequest = { renaming = false },
+                title = { Text(tr("Renomear", "Rename")) },
+                text = { OutlinedTextField(text, { text = it }, singleLine = true) },
+                confirmButton = {
+                    TextButton(enabled = text.isNotBlank(), onClick = {
+                        renaming = false
+                        val nm = text
+                        scope.launch { try { vault.rename(item, nm) } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr("Erro ao renomear", "Error renaming"), Toast.LENGTH_LONG).show() } }
+                    }) { Text("OK") }
+                },
+                dismissButton = { TextButton(onClick = { renaming = false }) { Text(tr("Cancelar", "Cancel")) } },
+            )
+        }
+    }
 }
 
 private fun splitLabels(raw: String): List<String> = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
@@ -2871,6 +2890,18 @@ private fun VideoPlayback(
         else if (!hold && resume) { resume = false; player.play() }
     }
 
+    var speed by remember(player) { mutableFloatStateOf(1f) }
+    var muted by remember(player) { mutableStateOf(false) }
+    // App nos recentes ou em segundo plano: pausa (antes o áudio continuava tocando).
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(player, owner) {
+        val obs = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_PAUSE || e == Lifecycle.Event.ON_STOP) { resume = false; player.pause() }
+        }
+        owner.lifecycle.addObserver(obs)
+        onDispose { owner.lifecycle.removeObserver(obs) }
+    }
+
     var pos by remember { mutableLongStateOf(0L) }
     var dur by remember { mutableLongStateOf(0L) }
     var buf by remember { mutableLongStateOf(0L) }
@@ -2978,9 +3009,12 @@ private fun VideoPlayback(
                     // Ações fixas acima da barra de progresso (mesmo estilo da foto).
                     actions { menuOpen = it }
                     val shown = scrub ?: pos
-                    // 00:01  [━━━━|──────────]  00:08
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(fmtClock(shown), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    // ⏸  0:06  [━━━━──────]  -0:08  1×  🔊
+                    VideoBarCapsule {
+                        IconButton(onClick = { togglePlay() }) {
+                            Icon(if (isPlaying) Ic.Pause else Ic.Play, if (isPlaying) tr("Pausar", "Pause") else tr("Reproduzir", "Play"), tint = Color.White, modifier = Modifier.size(28.dp))
+                        }
+                        Text(fmtBarClock(shown), color = Color.White, fontSize = 14.sp, maxLines = 1)
                         VideoSeekBar(
                             position = pos, duration = dur,
                             onScrubStart = {
@@ -3005,7 +3039,23 @@ private fun VideoPlayback(
                             },
                             modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
                         )
-                        Text(if (dur > 0) fmtClock(dur) else "--:--", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                        Text(if (dur > 0) "-" + fmtBarClock(dur - shown) else "--:--", color = Color.White, fontSize = 14.sp, maxLines = 1)
+                        Box(
+                            Modifier.padding(start = 6.dp).size(width = 44.dp, height = 44.dp).clip(CircleShape).clickable {
+                                speed = when (speed) { 1f -> 1.5f; 1.5f -> 2f; 2f -> 0.5f; else -> 1f }
+                                player.setPlaybackSpeed(speed)
+                                touch++
+                            },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                (if (speed % 1f == 0f) speed.toInt().toString() else speed.toString()) + "×",
+                                color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                            )
+                        }
+                        IconButton(onClick = { muted = !muted; player.volume = if (muted) 0f else 1f; touch++ }) {
+                            Icon(if (muted) Ic.VolumeOff else Ic.VolumeUp, if (muted) tr("Ativar som", "Unmute") else tr("Silenciar", "Mute"), tint = Color.White, modifier = Modifier.size(24.dp))
+                        }
                     }
                 }
                 // Enquanto arrasta a barra: tempo grande no centro (acima do botão).
@@ -3062,8 +3112,7 @@ private fun VideoSeekBar(
     val dur = duration.coerceAtLeast(1L)
     val frac = (drag ?: (position.toFloat() / dur)).coerceIn(0f, 1f)
     val active = drag != null
-    val trackH by animateDpAsState(if (active) 16.dp else 12.dp, tween(120), label = "sbh")
-    val markH by animateDpAsState(if (active) 26.dp else 20.dp, tween(120), label = "sbm")
+    val trackH by animateDpAsState(if (active) 12.dp else 7.dp, tween(120), label = "sbh")
     val inset = 4.dp
     Box(
         modifier.height(44.dp)
@@ -3100,10 +3149,6 @@ private fun VideoSeekBar(
             // parte tocada (branca)
             val px = pad + w * frac
             if (px > pad) drawRoundRect(Color.White, Offset(pad, cy - h / 2f), Size(px - pad, h), r)
-            // marcador vertical
-            val mw = 3.dp.toPx()
-            val mh = markH.toPx()
-            drawRoundRect(Color.White, Offset(px - mw / 2f, cy - mh / 2f), Size(mw, mh), androidx.compose.ui.geometry.CornerRadius(mw / 2f, mw / 2f))
         }
     }
 }
@@ -6142,30 +6187,20 @@ private fun LocalInlineVideo(m: LocalMedia, thumb: android.graphics.Bitmap?, hol
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun LocalInfoSheet(m: LocalMedia, backedUp: Boolean, onDismiss: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
     val ctx = LocalContext.current
     val mime = remember(m.uri) { ctx.contentResolver.getType(m.uri) ?: "" }
-    GlassAlertDialog(
-        onDismissRequest = onDismiss,
-        confirmButton = { TextButton(onClick = onDismiss) { Text(tr("Fechar", "Close")) } },
-        title = { Text(tr("Informações", "Details")) },
-        text = {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-            @Composable fun row(k: String, v: String) {
-                Text(k, fontSize = 13.sp, color = cs.onSurfaceVariant)
-                Text(v, fontSize = 16.sp, modifier = Modifier.padding(bottom = 12.dp))
-            }
-            row(tr("Nome", "Name"), m.name)
-            row(tr("Adicionada em", "Added on"), fmtLongDay(m.added * 1000L) + ", " + fmtTime(m.added * 1000L))
-            row(tr("Tamanho", "Size"), fmtSize(m.size))
-            if (mime.isNotEmpty()) row(tr("Tipo", "Type"), mime)
-            row(tr("Backup", "Backup"), if (backedUp) tr("Já está no cofre", "Already in the vault") else tr("Ainda sem backup", "Not backed up yet"))
+    InfoBottomSheet(m.added * 1000L, onDismiss) {
+        InfoCard {
+            InfoHead(if (mime.startsWith("video/")) Ic.Play else Ic.Image, typeLabel(mime, m.name))
+            InfoLine(fmtSize(m.size))
         }
-        },
-    )
+        InfoCard {
+            Text(m.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            InfoChip(if (backedUp) tr("Já está no cofre", "Already in the vault") else tr("Ainda sem backup", "Not backed up yet"))
+        }
+    }
 }
 
 /** Álbum = pasta do aparelho. Com a nuvem quando tudo o que há nela já está no cofre; senão mostra quantos arquivos faltam. */
