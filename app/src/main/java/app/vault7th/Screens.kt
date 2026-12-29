@@ -2196,7 +2196,7 @@ private fun ViewerPage(item: VaultItem, vault: Vault, active: Boolean, hold: Boo
         val f = full
         if (item.isVideo) {
             if (active) androidx.compose.runtime.key(item.msgId) { InlineVideo(item, vault, t, hold, chrome, controlsBottom, onTap) }
-            else if (t != null) AsyncImage(File(t), null, Modifier.fillMaxSize().padding(LocalViewerPad.current), contentScale = ContentScale.Fit)
+            else if (t != null) AsyncImage(File(t), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
         } else {
             // Pinça para dar zoom, arrastar quando ampliado e toque duplo para ampliar/voltar.
             ZoomBox(Modifier.fillMaxSize(), doubleTap = true, onTap = onTap) {
@@ -2231,7 +2231,7 @@ private fun InlineVideo(item: VaultItem, vault: Vault, thumb: String?, hold: Boo
             actions = {}, embedded = true, chrome = chrome, hold = hold, onTap = onTap,
         )
         if (!rendered || error != null) {
-            if (thumb != null) AsyncImage(File(thumb), null, Modifier.fillMaxSize().padding(LocalViewerPad.current), contentScale = ContentScale.Fit)
+            if (thumb != null) AsyncImage(File(thumb), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             when {
                 error != null -> Text(error, color = Color.White, modifier = Modifier.align(Alignment.Center).padding(32.dp))
                 f == null -> DownloadRing(dl, "Baixando do Telegram…", Modifier.align(Alignment.Center))
@@ -2669,7 +2669,6 @@ private fun ZoomBox(
         return Offset(o.x.coerceIn(-mx, mx), o.y.coerceIn(-my, my))
     }
 
-    val pad = LocalViewerPad.current
     Box(
         modifier
             .clipToBounds()
@@ -2720,7 +2719,7 @@ private fun ZoomBox(
             Modifier.fillMaxSize().graphicsLayer {
                 scaleX = scale; scaleY = scale
                 translationX = offset.x; translationY = offset.y
-            }.padding(pad),
+            },
         ) { content() }
     }
 }
@@ -2969,7 +2968,7 @@ private fun VideoPlayback(
         }
 
         AnimatedVisibility(if (embedded) chrome else controls, enter = fadeIn(tween(150)), exit = fadeOut(tween(250))) {
-            Box(Modifier.fillMaxSize().padding(LocalViewerPad.current)) {
+            Box(Modifier.fillMaxSize()) {
                 if (!embedded) {
                     // Vídeo levemente escurecido enquanto os controles aparecem.
                     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f)))
@@ -2994,7 +2993,7 @@ private fun VideoPlayback(
                     if (buffering && !ended) CircularProgressIndicator(Modifier.size(76.dp), color = Color.Black.copy(alpha = 0.35f), strokeWidth = 3.dp)
                     Icon(if (isPlaying) Ic.Pause else Ic.Play, if (isPlaying) "Pausar" else "Reproduzir", tint = Color.Black, modifier = Modifier.size(40.dp))
                 }
-                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = if (embedded) bottom else bottom + 12.dp)) {
+                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(bottom = if (embedded) bottom + LocalViewerPad.current.calculateBottomPadding() else bottom + 12.dp)) {
                     // Ações fixas acima da barra de progresso (mesmo estilo da foto).
                     actions { menuOpen = it }
                     val shown = scrub ?: pos
@@ -5820,6 +5819,19 @@ private fun LocalAlbumScreen(al: LocalAlbum, la: LocalAlbumsUi, prefs: Prefs) {
             day to out.toList()
         }
     }
+    val albumGrid = rememberLazyGridState()
+    // Posição na grade -> foto (o 1º item é a chave de backup; cada dia tem um cabeçalho), para o balão da alça.
+    val scrubAt = remember(days, mosaicDays, prefs.galleryMosaic) {
+        val out = ArrayList<Pair<LocalMedia, Int>?>()
+        out.add(null)
+        var pos = 0
+        for ((day, list) in days) {
+            out.add(list.first() to pos + 1)
+            if (prefs.galleryMosaic) for ((row, _) in mosaicDays[day].orEmpty()) { out.add(row.first() to pos + 1); pos += row.size }
+            else for (m in list) { pos++; out.add(m to pos) }
+        }
+        out
+    }
     val chosenPending = remember(al, sel) { al.items.filter { val k = it.uri.toString(); k in sel && k !in backedSet } }
     fun toggle(m: LocalMedia) { val k = m.uri.toString(); sel = if (k in sel) sel - k else sel + k }
     fun leave() { if (selMode) { selMode = false; sel = emptySet() } else la.closeOpened() }
@@ -5828,7 +5840,7 @@ private fun LocalAlbumScreen(al: LocalAlbum, la: LocalAlbumsUi, prefs: Prefs) {
     run {
         Box(Modifier.fillMaxSize().zIndex(20f).background(cs.background).pointerInput(Unit) { detectTapGestures { } }.statusBarsPadding()) {
             LazyVerticalGrid(
-                GridCells.Fixed(cols), Modifier.fillMaxSize().vaultHazeSource(hz).pinchColumns({ cols }) { cols = it },
+                GridCells.Fixed(cols), Modifier.fillMaxSize().vaultHazeSource(hz).pinchColumns({ cols }) { cols = it }, state = albumGrid,
                 contentPadding = PaddingValues(top = 72.dp, bottom = 160.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -5885,6 +5897,10 @@ private fun LocalAlbumScreen(al: LocalAlbum, la: LocalAlbumsUi, prefs: Prefs) {
                         )
                     }
                 }
+            }
+            // Alça lateral de rolagem rápida, igual à da Galeria.
+            GridScrollbar(albumGrid, 72.dp, 150.dp) { idx ->
+                scrubAt.getOrNull(idx)?.let { (m, n) -> ScrubInfo(fmtDay(m.added.toInt()), "$n de ${al.items.size}", null) }
             }
             // Cabeçalho por cima da grade (zIndex alto): ao selecionar vira a superfície de vidro da barra de seleção,
             // e uma faixa em degradê suaviza a entrada da grade por baixo.
@@ -6153,7 +6169,7 @@ private fun LocalViewerPage(m: LocalMedia, active: Boolean, hold: Boolean, chrom
     Box(Modifier.fillMaxSize().pointerInput(m.isVideo) { if (m.isVideo) detectTapGestures(onTap = { onTap() }) }, contentAlignment = Alignment.Center) {
         if (m.isVideo) {
             if (active) androidx.compose.runtime.key(m.uri) { LocalInlineVideo(m, thumb, hold, chrome, onTap) }
-            else if (thumb != null) androidx.compose.foundation.Image(thumb.asImageBitmap(), null, Modifier.fillMaxSize().padding(LocalViewerPad.current), contentScale = ContentScale.Fit)
+            else if (thumb != null) androidx.compose.foundation.Image(thumb.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
         } else {
             // Pinça para dar zoom, arrastar quando ampliado e toque duplo para ampliar/voltar (igual ao da Galeria).
             ZoomBox(Modifier.fillMaxSize(), doubleTap = true, onTap = onTap) {
@@ -6178,7 +6194,7 @@ private fun LocalInlineVideo(m: LocalMedia, thumb: android.graphics.Bitmap?, hol
             m.uri, m.added * 1000L, 0.dp, 0.dp, onClose = {}, onRendered = { rendered = true }, onError = { playErr = it },
             actions = {}, embedded = true, chrome = chrome, hold = hold, onTap = onTap,
         )
-        if (!rendered && thumb != null) androidx.compose.foundation.Image(thumb.asImageBitmap(), null, Modifier.fillMaxSize().padding(LocalViewerPad.current), contentScale = ContentScale.Fit)
+        if (!rendered && thumb != null) androidx.compose.foundation.Image(thumb.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
         playErr?.let { Text(it, color = Color.White, modifier = Modifier.align(Alignment.Center).padding(32.dp)) }
     }
 }

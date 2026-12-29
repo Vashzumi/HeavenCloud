@@ -49,6 +49,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
@@ -72,12 +73,12 @@ val LocalInfoBackdrop = compositionLocalOf<Backdrop?> { null }
 
 /** Liquid glass sobre foto/vídeo: desfoque, lente nas bordas e película escura. No modo leve fica sólido. */
 @Composable
-private fun Modifier.liquid(backdrop: Backdrop?, shape: RoundedCornerShape, tint: Color, solid: Color): Modifier =
+private fun Modifier.liquid(backdrop: Backdrop?, shape: RoundedCornerShape, tint: Brush, solid: Color, blurDp: Float = 10f): Modifier =
     if (backdrop == null || LocalLite.current) clip(shape).background(solid).border(1.dp, rim, shape)
     else drawBackdrop(
         backdrop = backdrop,
         shape = { shape },
-        effects = { vibrancy(); blur(10.dp.toPx()); lens(16.dp.toPx(), 24.dp.toPx()) },
+        effects = { vibrancy(); blur(blurDp.dp.toPx()); lens(16.dp.toPx(), 24.dp.toPx()) },
         onDrawSurface = { drawRect(tint) },
     ).border(1.dp, rim, shape)
 
@@ -86,7 +87,7 @@ private fun Modifier.liquid(backdrop: Backdrop?, shape: RoundedCornerShape, tint
 fun VideoBarCapsule(backdrop: Backdrop?, content: @Composable RowScope.() -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(46.dp)
-            .liquid(backdrop, CircleShape, Color.Black.copy(alpha = 0.30f), Color(0xE6101010)).padding(horizontal = 6.dp),
+            .liquid(backdrop, CircleShape, SolidColor(Color.Black.copy(alpha = 0.30f)), Color(0xE6101010)).padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically, content = content,
     )
 }
@@ -110,7 +111,16 @@ fun InfoBottomSheet(dateMs: Long, onDismiss: () -> Unit, content: @Composable ()
     fun card(modifier: Modifier, onDrag: Modifier) {
         Column(
             modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 8.dp).padding(bottom = 8.dp)
-                .liquid(backdrop, shape, cs.surfaceContainer.copy(alpha = if (dark) 0.62f else 0.72f), cs.surfaceContainer.copy(alpha = 0.96f))
+                .liquid(
+                    backdrop, shape,
+                    // Em cima deixa as cores da foto passarem; embaixo escurece um pouco para o texto ficar legível.
+                    Brush.verticalGradient(
+                        0f to (if (dark) Color(0xFF1E1E1E).copy(alpha = 0.28f) else Color.White.copy(alpha = 0.45f)),
+                        0.5f to (if (dark) Color(0xFF161616).copy(alpha = 0.82f) else Color.White.copy(alpha = 0.82f)),
+                        1f to (if (dark) Color(0xFF161616).copy(alpha = 0.90f) else Color.White.copy(alpha = 0.90f)),
+                    ),
+                    if (dark) Color(0xFF161616) else cs.surfaceContainer, blurDp = 30f,
+                )
                 .pointerInput(Unit) { detectTapGestures { } },
         ) {
             Box(onDrag.fillMaxWidth().height(24.dp), contentAlignment = Alignment.Center) {
@@ -162,7 +172,8 @@ fun InfoBottomSheet(dateMs: Long, onDismiss: () -> Unit, content: @Composable ()
 fun InfoCard(content: @Composable () -> Unit) {
     val cs = MaterialTheme.colorScheme
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(cs.surfaceContainerHigh).padding(16.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
+            .background(if (cs.background.luminance() < 0.5f) Color.White.copy(alpha = 0.15f) else Color.Black.copy(alpha = 0.06f)).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides cs.onSurface) { content() }
