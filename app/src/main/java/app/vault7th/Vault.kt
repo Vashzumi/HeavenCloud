@@ -1183,7 +1183,9 @@ class Vault(private val app: Application, private val td: TdService, private val
             val isGif = name.endsWith(".gif", true) || runCatching {
                 file.inputStream().use { s -> val b = ByteArray(4); s.read(b) == 4 && String(b, Charsets.ISO_8859_1) == "GIF8" }
             }.getOrDefault(false)
-            val preUpload: TdApi.InputFile? = if (prefs.speedUpload) runCatching {
+            // GIF/WebP vão sem o pré-envio: ele registra o arquivo como documento comum e o Telegram volta a convertê-lo.
+            val keepAsFile = isGif || name.endsWith(".webp", true)
+            val preUpload: TdApi.InputFile? = if (prefs.speedUpload && !keepAsFile) runCatching {
                 val f = td.call(TdApi.PreliminaryUploadFile(TdApi.InputFileLocal().apply { path = file.absolutePath }, TdApi.FileTypeDocument(), 32))
                 TdApi.InputFileId(f.id)
             }.getOrNull() else null
@@ -1204,7 +1206,7 @@ class Vault(private val app: Application, private val td: TdService, private val
                         // Velocidade de upload: pré-envio com prioridade máxima (32) no TDLib; se falhar, envio normal.
                         document = preUpload ?: TdApi.InputFileLocal().apply { path = file.absolutePath }
                         // WebP: sem isso o Telegram o vira "figurinha" (sticker), que perde a legenda hv1 e some do app.
-                        disableContentTypeDetection = isGif || name.endsWith(".webp", true)
+                        disableContentTypeDetection = keepAsFile
                     }
                     caption = TdApi.FormattedText().apply {
                         // Na raiz o arquivo pode ser marcado "só Arquivos"; dentro de pasta vale o tipo (foto/vídeo na Galeria).
