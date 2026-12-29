@@ -120,6 +120,9 @@ class Prefs(ctx: Context) {
     var trashGrid: Boolean
         get() = sp.getBoolean("trashGrid", false)
         set(v) = sp.edit().putBoolean("trashGrid", v).apply()
+    /** Colunas (zoom de pinça) lembradas por card da aba Buscar. */
+    fun colsFor(key: String): Int? = sp.getInt("gc:$key", 0).takeIf { it in 2..7 }
+    fun setColsFor(key: String, v: Int) { sp.edit().putInt("gc:$key", v).apply() }
     var galleryCols: Int
         get() = sp.getInt("galleryCols", 4)
         set(v) = sp.edit().putInt("galleryCols", v).apply()

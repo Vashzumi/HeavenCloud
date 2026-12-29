@@ -759,7 +759,11 @@ private fun UploadFab(chrome: ChromeState, vault: Vault, backdrop: Backdrop, gla
     var upBase by remember { mutableIntStateOf(0) }
     LaunchedEffect(upActive.isNotEmpty()) { if (upActive.isNotEmpty()) upBase = vault.transferTotals.value.upDone }
     val uploading = upActive.isNotEmpty()
-    val downloading = !uploading && dlActive.isNotEmpty()
+    val dlRaw = !uploading && dlActive.isNotEmpty()
+    // Download que acaba em menos de ~0,8 s (ex.: arquivo que o player já baixou) não pisca a animação de "baixando".
+    val downloading by produceState(false, dlRaw) {
+        if (dlRaw) { kotlinx.coroutines.delay(800); value = true } else value = false
+    }
     val busy = uploading || downloading
     val selDl = chrome.selectionDownload
     // O destino é salvo no estado da Activity: se o Android matar o app enquanto o seletor está aberto
@@ -1545,9 +1549,13 @@ private fun CategoryRow(cats: List<GCat>, vault: Vault, onPick: (String) -> Unit
                 Modifier.align(Alignment.TopStart).padding(12.dp).size(34.dp).videoGlass(gb, CircleShape),
                 contentAlignment = Alignment.Center,
             ) { Icon(ic, null, tint = Color.White, modifier = Modifier.size(19.dp)) }
+            // Nome sem vidro: só um degradê escuro na base para o texto ficar legível sobre qualquer capa.
+            Box(
+                Modifier.align(Alignment.BottomStart).fillMaxWidth().height(96.dp)
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f)))),
+            )
             Column(
-                Modifier.align(Alignment.BottomStart).padding(start = 10.dp, end = 10.dp, bottom = 10.dp).widthIn(max = 156.dp)
-                    .videoGlass(gb, RoundedCornerShape(20.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
+                Modifier.align(Alignment.BottomStart).padding(start = 14.dp, end = 12.dp, bottom = 14.dp).widthIn(max = 156.dp),
             ) {
                 Text(c.label, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(c.sub.ifEmpty { if (c.items.size == 1) "1 item" else "${c.items.size} " + tr("itens", "items") }, fontSize = 12.sp, color = Color.White.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -2311,9 +2319,11 @@ private fun StoryViewer(
         var top by remember { mutableStateOf(parentTop) }
         if (topNow > top) top = topNow
         val lite = LocalLite.current
-        val sh = remember { HazeState() }
+        // A foto/vídeo atrás é o que o vidro dos botões refrata (mesmo vidro da barra do player).
+        val storyBackdrop = rememberLayerBackdrop()
+        val gb = if (lite) null else storyBackdrop
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            Box(Modifier.fillMaxSize().vaultHazeSource(sh)) {
+            Box(Modifier.fillMaxSize().then(if (lite) Modifier else Modifier.layerBackdrop(storyBackdrop))) {
             if (!lite) ViewerBlurBackdrop(cur, vault)
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = if (lite) 0f else 0.30f)))
             if (cur.isVideo) key(cur.msgId) {
@@ -2352,7 +2362,7 @@ private fun StoryViewer(
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box(
-                        Modifier.size(42.dp).glass(sh, CircleShape).clickable(onClick = onClose),
+                        Modifier.size(42.dp).videoGlass(gb, CircleShape).clickable(onClick = onClose),
                         contentAlignment = Alignment.Center,
                     ) { Icon(Ic.Back, tr("Voltar", "Back"), tint = Color.White, modifier = Modifier.size(22.dp)) }
                     Column(Modifier.weight(1f).padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -2360,7 +2370,7 @@ private fun StoryViewer(
                         Text(subtitle, color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp, maxLines = 1)
                     }
                     Box(
-                        Modifier.size(42.dp).glass(sh, CircleShape).clickable {
+                        Modifier.size(42.dp).videoGlass(gb, CircleShape).clickable {
                             // No fim da última foto, tocar em reproduzir recomeça do início.
                             if (paused && index == n - 1 && prog.value >= 1f) index = 0
                             paused = !paused
@@ -2376,7 +2386,7 @@ private fun StoryViewer(
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(
-                        Modifier.size(42.dp).glass(sh, CircleShape)
+                        Modifier.size(42.dp).videoGlass(gb, CircleShape)
                             .clickable(enabled = !sharing) {
                                 paused = true
                                 sharing = true
@@ -2393,7 +2403,7 @@ private fun StoryViewer(
                         else Icon(Ic.Share, tr("Compartilhar", "Share"), tint = Color.White, modifier = Modifier.size(22.dp))
                     }
                     Box(
-                        Modifier.size(42.dp).glass(sh, CircleShape)
+                        Modifier.size(42.dp).videoGlass(gb, CircleShape)
                             .clickable {
                                 val item = live
                                 scope.launch {
@@ -2412,7 +2422,7 @@ private fun StoryViewer(
                 Spacer(Modifier.height(14.dp))
                 Text(
                     "${index + 1} / $n", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.glass(sh, Pill).padding(horizontal = 18.dp, vertical = 10.dp),
+                    modifier = Modifier.videoGlass(gb, Pill).padding(horizontal = 18.dp, vertical = 10.dp),
                 )
             }
         }
@@ -4998,7 +5008,9 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
     var query by rememberSaveable { mutableStateOf("") }
     var groupId by rememberSaveable { mutableStateOf<String?>(null) }
     // Pinça para mudar as colunas de mídia/álbuns: mesma preferência e mesmo comportamento da Galeria (Documentos ficam de fora).
-    var rcols by remember { mutableIntStateOf(prefs.galleryCols.coerceIn(2, 7)) }
+    // Cada card (tipo de mídia, pasta do aparelho, álbum…) lembra o seu próprio zoom; sem zoom salvo usa o padrão da Galeria.
+    val startCols = remember(groupId) { (groupId?.let { prefs.colsFor("s:$it") } ?: prefs.galleryCols).coerceIn(2, 7) }
+    var rcols by remember(groupId) { mutableIntStateOf(startCols) }
     // Seleção dentro de álbum/tipo de mídia: mesma barra e mesmo estilo de Arquivos.
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -5013,7 +5025,7 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
     val aSelecting = selAlbums.isNotEmpty()
     val haptic = LocalHapticFeedback.current
     LaunchedEffect(groupId, query) { rsel = emptySet(); selAlbums = emptySet() }
-    LaunchedEffect(rcols) { prefs.galleryCols = rcols }
+    LaunchedEffect(rcols, groupId) { if (groupId != null && rcols != startCols) prefs.setColsFor("s:$groupId", rcols) }
     var viewer by remember { mutableStateOf<Pair<List<VaultItem>, Int>?>(null) } // lista congelada ao abrir: atualizações não recriam o visualizador
     var fileSheet by remember { mutableStateOf<VaultItem?>(null) }
     var trashOpen by rememberSaveable { mutableStateOf(false) }
