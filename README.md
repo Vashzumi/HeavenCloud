@@ -6,10 +6,11 @@
 
 **Your personal cloud on Telegram, with the feel of a gallery app.**
 
-[![Release](https://img.shields.io/github/v/release/Vashzumi/HeavenCloud?label=release)](https://github.com/Vashzumi/HeavenCloud/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/Vashzumi/HeavenCloud/total?label=downloads)](https://github.com/Vashzumi/HeavenCloud/releases)
-![Android 10+](https://img.shields.io/badge/Android-10%2B-3DDC84)
-[![MIT License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Release](https://img.shields.io/badge/release-v1.0-007ec6?style=for-the-badge)](https://github.com/Vashzumi/HeavenCloud/releases/latest)
+[![MIT License](https://img.shields.io/badge/license-MIT-e97132?style=for-the-badge)](LICENSE)
+<br>
+[![Downloads](https://img.shields.io/github/downloads/Vashzumi/HeavenCloud/total?label=downloads&style=for-the-badge&color=44bb00)](https://github.com/Vashzumi/HeavenCloud/releases)
+![Android 10+](https://img.shields.io/badge/Android-10%2B-3DDC84?style=for-the-badge)
 
 [**Download the APK**](https://github.com/Vashzumi/HeavenCloud/releases/latest)
 
