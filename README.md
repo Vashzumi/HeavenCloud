@@ -21,11 +21,11 @@
 
 Heaven Cloud stores your photos, videos and files in the **Saved Messages** of your own Telegram account and presents them as a gallery and file manager. The app has no server of its own.
 
-## Screenshots
+<div align="center">
 
-| Gallery | Files | Search & Vault | Settings |
-|:---:|:---:|:---:|:---:|
-| <img src="docs/screenshots/galeria.png" width="200" alt="Gallery"> | <img src="docs/screenshots/arquivos.png" width="200" alt="Files"> | <img src="docs/screenshots/cofre.png" width="200" alt="Vault"> | <img src="docs/screenshots/config.png" width="200" alt="Settings"> |
+<img src="docs/screenshots/banner.png" width="100%" alt="Heaven Cloud screenshots">
+
+</div>
 
 ## Features
 
