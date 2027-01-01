@@ -29,40 +29,66 @@ Heaven Cloud stores your photos, videos and files in the **Saved Messages** of y
 
 ## Features
 
-### 🖼️ Gallery
-- Photos and videos organized by date, in **mosaic** or **grid** view
-- Viewer with zoom and a built-in video player
-- Albums, favorites and tags
-- **HEIC/HEIF** support for iPhone photos
-- **Story cards** at the top of the Gallery: tap one to play a slideshow of the latest photos, GIFs and videos from that phone folder
+<table>
+<tr>
+<td width="50%" valign="top">
 
-### 📁 Files
-- Folders, search, and sorting by name, date or size
-- Built-in **PDF reader**
-- **Custom folder covers**: pick any thumbnail as a folder's cover, synced across your devices
-- Move, copy, rename and share
-- Files above Telegram's size limit are **split into parts** (when uploaded from the Files tab)
-- **Trash** with restore
+### Gallery
 
-### ☁️ Backup
-- Automatic upload of the folders you choose, including in the **background**
-- Upload and download notifications
-- A thumbnail is sent with each photo, leaving the original untouched
-- Keeps the date the photo was taken
+- **Photos and videos by date** in mosaic or grid view.
+- **Story cards** — slideshows of the latest media from each phone folder, with display options.
+- **Places** — photos and videos grouped by city.
+- **Albums, favorites and tags**.
+- **HEIC/HEIF support** for iPhone photos.
 
-### 🔒 Privacy
-- App lock with fingerprint, face, pattern or PIN
-- Authentication-protected **Vault**
-- Option to hide the app in recent apps and block screenshots
+### Playback
 
-### 🧹 Storage
-- **Free up space** by deleting from your phone what is already backed up (Android 11+)
-- Duplicate file finder
-- Cache control
+- **Instant media streaming [Experimental]** — watch or listen while the file downloads.
+- **Audio and subtitle selection** for videos with multiple tracks, such as MKV.
+- **Playback speed control** and full-screen zoom.
+- **Music category** with cover art.
 
-### 🎨 Appearance
-- Light, dark and automatic themes, with **AMOLED** mode
-- Liquid Glass and custom fonts
+### Backup
+
+- **Automatic folder backup**, including in the background.
+- **Wi-Fi only option** — hold uploads while you are on mobile data.
+- **Upload and download notifications**.
+- **Original quality** — a thumbnail is sent along, the file stays untouched.
+- **Keeps the date** the photo was taken.
+
+</td>
+<td width="50%" valign="top">
+
+### Files
+
+- **Folders, search and sorting** by name, date or size.
+- **Pinned folders** and **custom folder covers**, picked from any thumbnail.
+- **Built-in PDF reader**.
+- **Large files** — split into parts when over Telegram's limit.
+- **Move, copy, rename and share**, plus a **Trash** with restore.
+
+### Storage
+
+- **Free up space** — remove what is already backed up (Android 11+). Photos and videos go to the Android trash.
+- **Duplicate file finder**.
+- **Cache control**.
+
+### Privacy
+
+- **App lock** with fingerprint, face, pattern or PIN.
+- **Protected Vault** behind authentication.
+- **Hide in recent apps** and block screenshots.
+
+### Experience
+
+- **Liquid Glass UI** with light, dark, automatic and **AMOLED** themes.
+- **Accent colors** (lavender by default) and custom fonts.
+- **English and Portuguese**.
+- **In-app update notifications**.
+
+</td>
+</tr>
+</table>
 
 ## Installation
 
