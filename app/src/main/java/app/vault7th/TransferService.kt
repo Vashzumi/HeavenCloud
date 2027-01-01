@@ -25,13 +25,13 @@ class TransferService : Service() {
         runCatching {
             val nm = getSystemService(NotificationManager::class.java)
             if (nm.getNotificationChannel("transfers") == null) {
-                nm.createNotificationChannel(NotificationChannel("transfers", "Transferências", NotificationManager.IMPORTANCE_LOW))
+                nm.createNotificationChannel(NotificationChannel("transfers", tr(R.string.transfers), NotificationManager.IMPORTANCE_LOW))
             }
         }
         val n: Notification = NotificationCompat.Builder(this, "transfers")
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentTitle("Heaven Cloud")
-            .setContentText("Transferindo arquivos…")
+            .setContentText(tr(R.string.transferring_files))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
@@ -95,27 +95,26 @@ object DownloadNotify {
     fun started(ctx: Context, count: Int, firstName: String) {
         NotificationManagerCompat.from(ctx).cancel(ID_DONE)
         post(
-            ctx, ID_START, android.R.drawable.stat_sys_download, "Download iniciado",
-            if (count == 1) firstName else "Baixando $count arquivos…", ongoing = true,
+            ctx, ID_START, android.R.drawable.stat_sys_download, tr(R.string.download_started),
+            if (count == 1) firstName else tr(R.string.downloading_x_files, count), ongoing = true,
         )
     }
 
     /** Barra de progresso na notificação enquanto baixa ([pct] 0..100). */
     fun progress(ctx: Context, active: Int, pct: Int) {
-        post(ctx, ID_START, android.R.drawable.stat_sys_download, "Baixando do Heaven Cloud",
-            (if (active == 1) "1 arquivo" else "$active arquivos") + " · $pct%", ongoing = true, progress = pct.coerceIn(0, 100))
+        post(ctx, ID_START, android.R.drawable.stat_sys_download, tr(R.string.downloading_from_heaven_cloud),
+            (if (active == 1) tr(R.string.one_file) else tr(R.string.n_files, active)) + " · $pct%", ongoing = true, progress = pct.coerceIn(0, 100))
     }
 
-    fun clearProgress(ctx: Context) { NotificationManagerCompat.from(ctx).cancel(ID_START) }
 
     fun finished(ctx: Context, ok: Int, total: Int, firstName: String) {
         NotificationManagerCompat.from(ctx).cancel(ID_START)
         val text = when {
-            ok == total && total == 1 -> "$firstName salvo em Download/HeavenCloud"
-            ok == total -> "$ok arquivos salvos em Download/HeavenCloud"
-            else -> "$ok salvo(s), ${total - ok} não terminaram"
+            ok == total && total == 1 -> tr(R.string.x_saved_to_download_heavencloud, firstName)
+            ok == total -> tr(R.string.x_files_saved_to_download_heavencloud, ok)
+            else -> tr(R.string.x_saved_x_didn_t_finish, ok, total - ok)
         }
-        post(ctx, ID_DONE, android.R.drawable.stat_sys_download_done, "Download concluído", text, ongoing = false)
+        post(ctx, ID_DONE, android.R.drawable.stat_sys_download_done, tr(R.string.download_complete), text, ongoing = false)
     }
 }
 
@@ -132,7 +131,7 @@ object UploadNotify {
         runCatching {
             val nm = ctx.getSystemService(NotificationManager::class.java)
             if (nm.getNotificationChannel(CH) == null) {
-                nm.createNotificationChannel(NotificationChannel(CH, "Envios", NotificationManager.IMPORTANCE_DEFAULT))
+                nm.createNotificationChannel(NotificationChannel(CH, tr(R.string.uploads), NotificationManager.IMPORTANCE_DEFAULT))
             }
             val open = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)?.let {
                 PendingIntent.getActivity(ctx, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -153,8 +152,8 @@ object UploadNotify {
 
     fun progress(ctx: Context, active: Int, pct: Int) {
         NotificationManagerCompat.from(ctx).cancel(ID_DONE)
-        post(ctx, ID_PROGRESS, android.R.drawable.stat_sys_upload, "Enviando para o Heaven Cloud",
-            (if (active == 1) "1 arquivo" else "$active arquivos") + " · $pct%", progress = pct.coerceIn(0, 100))
+        post(ctx, ID_PROGRESS, android.R.drawable.stat_sys_upload, tr(R.string.uploading_to_heaven_cloud),
+            (if (active == 1) tr(R.string.one_file) else tr(R.string.n_files, active)) + " · $pct%", progress = pct.coerceIn(0, 100))
     }
 
     fun finished(ctx: Context, ok: Int, failed: Int, firstName: String) {
@@ -163,8 +162,8 @@ object UploadNotify {
         val text = when {
             failed > 0 -> "$ok enviado(s), $failed falharam"
             ok == 1 && firstName.isNotEmpty() -> "$firstName enviado"
-            else -> "$ok arquivos enviados"
+            else -> tr(R.string.x_files_uploaded, ok)
         }
-        post(ctx, ID_DONE, android.R.drawable.stat_sys_upload_done, if (ok == 0) "Envio não concluído" else "Envio concluído", text)
+        post(ctx, ID_DONE, android.R.drawable.stat_sys_upload_done, if (ok == 0) tr(R.string.upload_not_completed) else tr(R.string.upload_complete), text)
     }
 }

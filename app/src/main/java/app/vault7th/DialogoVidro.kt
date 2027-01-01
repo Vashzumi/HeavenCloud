@@ -30,6 +30,7 @@ import com.kyant.backdrop.effects.vibrancy
 private class DialogSpec(
     val dismiss: () -> Unit, val title: (@Composable () -> Unit)?, val text: (@Composable () -> Unit)?,
     val confirm: @Composable () -> Unit, val cancel: (@Composable () -> Unit)?,
+    val compact: Boolean = false,
 )
 
 private class DialogEntry { var spec by mutableStateOf<DialogSpec?>(null) }
@@ -58,6 +59,7 @@ fun GlassAlertDialog(
     dismissButton: (@Composable () -> Unit)? = null,
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
+    compact: Boolean = false,
 ) {
     val view = LocalView.current
     val ctx = LocalContext.current
@@ -74,7 +76,7 @@ fun GlassAlertDialog(
     }
     val entry = remember { DialogEntry() }
     SideEffect {
-        entry.spec = DialogSpec(onDismissRequest, title, text, confirmButton, dismissButton)
+        entry.spec = DialogSpec(onDismissRequest, title, text, confirmButton, dismissButton, compact)
         if (entry !in DialogStack.entries) DialogStack.entries.add(entry)
     }
     DisposableEffect(Unit) { onDispose { DialogStack.entries.remove(entry) } }
@@ -102,13 +104,13 @@ fun GlassDialogHost(backdrop: Backdrop, style: GlassStyle) {
             contentAlignment = Alignment.Center,
         ) {
             Column(
-                Modifier.fillMaxWidth(0.84f).widthIn(max = 420.dp).heightIn(max = maxHeight * 0.85f).then(glassMod).clip(DialogShape)
-                    .pointerInput(Unit) { detectTapGestures { } }.padding(22.dp),
+                Modifier.fillMaxWidth(if (spec.compact) 0.76f else 0.84f).widthIn(max = if (spec.compact) 340.dp else 420.dp).heightIn(max = maxHeight * 0.85f).then(glassMod).clip(DialogShape)
+                    .pointerInput(Unit) { detectTapGestures { } }.padding(if (spec.compact) 16.dp else 22.dp),
             ) {
                 CompositionLocalProvider(LocalContentColor provides cs.onSurface) {
                     spec.title?.let {
-                        ProvideTextStyle(MaterialTheme.typography.headlineSmall, it)
-                        Spacer(Modifier.height(14.dp))
+                        ProvideTextStyle(if (spec.compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.headlineSmall, it)
+                        Spacer(Modifier.height(if (spec.compact) 10.dp else 14.dp))
                     }
                     spec.text?.let {
                         Box(Modifier.weight(1f, fill = false)) {
@@ -116,7 +118,7 @@ fun GlassDialogHost(backdrop: Backdrop, style: GlassStyle) {
                                 ProvideTextStyle(MaterialTheme.typography.bodyMedium, it)
                             }
                         }
-                        Spacer(Modifier.height(16.dp))
+                        Spacer(Modifier.height(if (spec.compact) 6.dp else 16.dp))
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                         spec.cancel?.invoke()

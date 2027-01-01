@@ -30,8 +30,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -61,7 +59,13 @@ private val UNSAFE_NAME = Regex("[\\\\/:*?\"<>|]")
  */
 class VaultNames {
     private val bySize = HashMap<Long, MutableList<String>>()
-    private fun norm(n: String) = n.replace(UNSAFE_NAME, "_").replace(Regex("[_ ]+"), "_").trim('.', ' ')
+    // O Telegram troca ou remove símbolos do nome (' & | # emojis…): compara só letras e números, mais a extensão.
+    private fun norm(n: String): String {
+        val dot = n.lastIndexOf('.')
+        val stem = if (dot > 0) n.substring(0, dot) else n
+        val ext = if (dot > 0) n.substring(dot + 1) else ""
+        return stem.filter { it.isLetterOrDigit() }.lowercase() + "." + ext.lowercase()
+    }
 
     fun add(name: String, size: Long) { bySize.getOrPut(size) { ArrayList() }.add(norm(name)) }
 
@@ -70,7 +74,7 @@ class VaultNames {
         return bySize[size]?.any { v ->
             if (v == n) return@any true
             val stem = v.substringBeforeLast('.')
-            stem.length >= 40 && v.substringAfterLast('.').equals(n.substringAfterLast('.'), true) &&
+            stem.length >= 30 && v.substringAfterLast('.').equals(n.substringAfterLast('.'), true) &&
                 n.substringBeforeLast('.').startsWith(stem)
         } == true
     }
@@ -84,7 +88,8 @@ class VaultNames {
 suspend fun scanFreeable(ctx: Context, vault: Vault, keepDays: Int): FreeScan = withContext(Dispatchers.IO) {
     val names = VaultNames()
     for (it in vault.itemsAll.value) {
-        if (isSynced(vault, it) && it.parts.isEmpty() && it.isMedia && it.size > 0) names.add(it.name, it.size)
+        // Só o que está na Galeria; o que foi enviado para a aba Arquivos é liberado no card Arquivos.
+        if (isSynced(vault, it) && it.parts.isEmpty() && it.showInGallery && it.folder.isEmpty() && it.size > 0) names.add(it.name, it.size)
     }
     val cutoff = System.currentTimeMillis() / 1000 - keepDays * 86400L
     val out = ArrayList<FreeCandidate>()
@@ -92,6 +97,7 @@ suspend fun scanFreeable(ctx: Context, vault: Vault, keepDays: Int): FreeScan = 
     val cols = arrayOf(
         MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.SIZE,
         MediaStore.MediaColumns.DATE_MODIFIED, MediaStore.MediaColumns.DATE_ADDED,
+        MediaStore.MediaColumns.RELATIVE_PATH,
     )
     for (base in listOf(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)) {
         ctx.contentResolver.query(base, cols, null, null, null)?.use { c ->
@@ -100,7 +106,10 @@ suspend fun scanFreeable(ctx: Context, vault: Vault, keepDays: Int): FreeScan = 
             val iSize = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
             val iMod = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
             val iAdd = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+            val iRel = c.getColumnIndexOrThrow(MediaStore.MediaColumns.RELATIVE_PATH)
             while (c.moveToNext()) {
+                // Nunca oferece apagar o que foi baixado do próprio Heaven Cloud.
+                if ((c.getString(iRel) ?: "").startsWith("Download/HeavenCloud/", ignoreCase = true)) continue
                 val name = c.getString(iName) ?: continue
                 val size = c.getLong(iSize)
                 if (size <= 0L) continue
@@ -181,7 +190,7 @@ suspend fun scanLocalAlbums(ctx: Context, vault: Vault): List<LocalAlbum> = with
     }
     val dupNames = raw.groupBy { it.second.lastOrNull().orEmpty() }.filter { it.value.size > 1 }.keys
     raw.map { (rel, parts, a) ->
-        val last = parts.lastOrNull() ?: "Armazenamento interno"
+        val last = parts.lastOrNull() ?: tr(R.string.internal_storage)
         // Duas pastas com o mesmo nome (ex.: Camera): mostra também a pasta de cima.
         val name = if (parts.lastOrNull().orEmpty() in dupNames && parts.size > 1) last + " (" + parts[parts.size - 2] + ")" else last
         LocalAlbum(rel, name, a.pending, a.backed, a.cover)
@@ -260,8 +269,8 @@ fun rememberLocalAlbums(vault: Vault): LocalAlbumsUi {
             }
             openedKey = null
         }
-        val msg = if (r.count == 0) "Nada foi movido." else
-            "${r.count} arquivo(s) na lixeira do Android · ${fmtSize(r.freed)} liberados" + (if (cancelled) " (parou no meio)" else "")
+        val msg = if (r.count == 0) tr(R.string.nothing_was_moved) else
+            tr(R.string.x_file_s_in_the_android, r.count, fmtSize(r.freed)) + (if (cancelled) tr(R.string.stopped_halfway) else "")
         Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
         tick++
     }
@@ -272,7 +281,7 @@ fun rememberLocalAlbums(vault: Vault): LocalAlbumsUi {
             val sender = trashSender(ctx, r.chunks[r.i].map { it.uri })
             launcherRef[0]?.launch(IntentSenderRequest.Builder(sender).build())
         } catch (e: Throwable) {
-            Toast.makeText(ctx, e.message ?: tr("Não foi possível pedir a permissão", "Couldn't request permission"), Toast.LENGTH_LONG).show()
+            Toast.makeText(ctx, e.message ?: tr(R.string.couldn_t_request_permission), Toast.LENGTH_LONG).show()
             finishRun(r, true)
         }
     }
@@ -283,7 +292,7 @@ fun rememberLocalAlbums(vault: Vault): LocalAlbumsUi {
         val oldRel = al.key.trim('/')
         if (clean.isEmpty() || clean == oldRel.substringAfterLast('/')) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
-            Toast.makeText(ctx, tr("Para renomear pastas, permita “Acesso a todos os arquivos” ao Heaven Cloud.", "To rename folders, allow “All files access” for Heaven Cloud."), Toast.LENGTH_LONG).show()
+            Toast.makeText(ctx, tr(R.string.to_rename_folders_allow_all_files), Toast.LENGTH_LONG).show()
             runCatching {
                 ctx.startActivity(
                     android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}"))
@@ -300,9 +309,9 @@ fun rememberLocalAlbums(vault: Vault): LocalAlbumsUi {
                 val src = java.io.File(root, oldRel)
                 val dst = java.io.File(root, newRel)
                 when {
-                    !src.isDirectory -> tr("Pasta não encontrada", "Folder not found")
-                    dst.exists() -> tr("Já existe uma pasta com esse nome", "A folder with that name already exists")
-                    !src.renameTo(dst) -> tr("Não foi possível renomear a pasta", "Couldn't rename the folder")
+                    !src.isDirectory -> tr(R.string.folder_not_found)
+                    dst.exists() -> tr(R.string.a_folder_with_that_name_already)
+                    !src.renameTo(dst) -> tr(R.string.couldn_t_rename_the_folder)
                     else -> {
                         // Atualiza o MediaStore: some o caminho antigo e entra o novo.
                         val paths = al.items.map { java.io.File(src, it.name).absolutePath } + al.items.map { java.io.File(dst, it.name).absolutePath }
@@ -316,7 +325,7 @@ fun rememberLocalAlbums(vault: Vault): LocalAlbumsUi {
                 if (al.key in prefs.bkAlbums) prefs.bkAlbums = prefs.bkAlbums - al.key + "$newRel/"
                 if (al.key in prefs.autoBackup) prefs.autoBackup = prefs.autoBackup - al.key + "$newRel/"
                 openedKey = null
-                Toast.makeText(ctx, tr("Pasta renomeada", "Folder renamed"), Toast.LENGTH_SHORT).show()
+                Toast.makeText(ctx, tr(R.string.folder_renamed), Toast.LENGTH_SHORT).show()
                 delay(1200)
                 tick++
             }
@@ -326,7 +335,7 @@ fun rememberLocalAlbums(vault: Vault): LocalAlbumsUi {
     // Excluir a pasta: manda tudo o que há nela para a lixeira do Android (30 dias), com a confirmação do sistema.
     fun deleteFolder(al: LocalAlbum) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            Toast.makeText(ctx, tr("Excluir pasta está disponível a partir do Android 11.", "Deleting a folder is available on Android 11 and newer."), Toast.LENGTH_LONG).show()
+            Toast.makeText(ctx, tr(R.string.deleting_a_folder_is_available_on), Toast.LENGTH_LONG).show()
             return
         }
         (ctx.applicationContext as VaultApp).sync.setFolderBackup(al.key, false)
@@ -355,11 +364,10 @@ fun rememberLocalAlbums(vault: Vault): LocalAlbumsUi {
         if (!al.done) {
             GlassAlertDialog(
                 onDismissRequest = { sheet = null },
-                title = { Text(tr("Fazer backup de “${al.name}”?", "Back up “${al.name}”?")) },
+                title = { Text(tr(R.string.back_up_x, al.name)) },
                 text = {
                     Text(
-                        "${al.pending.size} arquivo(s) (${fmtSize(bytes)}) ainda sem backup serão enviados para a Galeria do Heaven Cloud. " +
-                            tr("Os originais continuam no aparelho.", "The originals stay on this device."),
+                        tr(R.string.x_file_s_x_not_backed, al.pending.size, fmtSize(bytes)),
                     )
                 },
                 confirmButton = {
@@ -368,21 +376,20 @@ fun rememberLocalAlbums(vault: Vault): LocalAlbumsUi {
                         prefs.bkAlbums = prefs.bkAlbums + al.key
                         prefs.backupOff = prefs.backupOff - al.key
                         (ctx.applicationContext as VaultApp).vault.upload(al.pending.map { it.uri }, "", false, al.name)
-                        Toast.makeText(ctx, tr("Enviando ${al.pending.size} arquivo(s)… acompanhe em Transferências", "Uploading ${al.pending.size} file(s)… track in Transfers"), Toast.LENGTH_LONG).show()
-                    }) { Text(tr("Fazer backup", "Back up")) }
+                        Toast.makeText(ctx, tr(R.string.uploading_x_file_s_track_in, al.pending.size), Toast.LENGTH_LONG).show()
+                    }) { Text(tr(R.string.back_up)) }
                 },
-                dismissButton = { TextButton(onClick = { sheet = null }) { Text(tr("Cancelar", "Cancel")) } },
+                dismissButton = { TextButton(onClick = { sheet = null }) { Text(tr(R.string.cancel)) } },
             )
         } else {
             val canFree = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
             GlassAlertDialog(
                 onDismissRequest = { sheet = null },
-                title = { Text(tr("“${al.name}” já tem backup", "“${al.name}” is backed up")) },
+                title = { Text(tr(R.string.x_is_backed_up, al.name)) },
                 text = {
                     Text(
-                        if (canFree) "${al.backed.size} arquivo(s) (${fmtSize(bytes)}) já estão no cofre. Liberar espaço move as cópias do aparelho para a lixeira do Android " +
-                            "(recuperáveis por 30 dias; o Android pede a sua confirmação) e tira a pasta desta lista. Nada é apagado do cofre."
-                        else tr("Liberar espaço está disponível a partir do Android 11.", "Freeing up space is available on Android 11 and newer."),
+                        if (canFree) tr(R.string.x_file_s_x_are_already, al.backed.size, fmtSize(bytes))
+                        else tr(R.string.freeing_up_space_is_available_on),
                     )
                 },
                 confirmButton = {
@@ -392,9 +399,9 @@ fun rememberLocalAlbums(vault: Vault): LocalAlbumsUi {
                         val nr = TrashRun(al.backed.map { FreeCandidate(it.uri, it.size) }.chunked(1500))
                         run = nr
                         launchChunk(nr)
-                    }) { Text(tr("Liberar espaço", "Free up space")) }
+                    }) { Text(tr(R.string.free_up_space)) }
                 },
-                dismissButton = { TextButton(onClick = { sheet = null }) { Text(tr(if (canFree) "Cancelar" else "Fechar", if (canFree) "Cancel" else "Close")) } },
+                dismissButton = { TextButton(onClick = { sheet = null }) { Text(if (canFree) tr(R.string.cancel) else tr(R.string.close)) } },
             )
         }
     }
@@ -403,34 +410,30 @@ fun rememberLocalAlbums(vault: Vault): LocalAlbumsUi {
         var nome by remember(al.key) { mutableStateOf(al.key.trim('/').substringAfterLast('/')) }
         GlassAlertDialog(
             onDismissRequest = { renaming = null },
-            title = { Text(tr("Renomear pasta", "Rename folder")) },
+            title = { Text(tr(R.string.rename_folder)) },
             text = {
                 Column {
-                    OutlinedTextField(nome, { nome = it }, singleLine = true, label = { Text(tr("Novo nome", "New name")) })
+                    OutlinedTextField(nome, { nome = it }, singleLine = true, label = { Text(tr(R.string.new_name)) })
                     Spacer(Modifier.height(6.dp))
                     Text(al.key.trim('/'), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
-            confirmButton = { TextButton(enabled = nome.isNotBlank(), onClick = { val n = nome; renaming = null; renameFolder(al, n) }) { Text(tr("Renomear", "Rename")) } },
-            dismissButton = { TextButton(onClick = { renaming = null }) { Text(tr("Cancelar", "Cancel")) } },
+            confirmButton = { TextButton(enabled = nome.isNotBlank(), onClick = { val n = nome; renaming = null; renameFolder(al, n) }) { Text(tr(R.string.rename)) } },
+            dismissButton = { TextButton(onClick = { renaming = null }) { Text(tr(R.string.cancel)) } },
         )
     }
     deleting?.let { al ->
         GlassAlertDialog(
             onDismissRequest = { deleting = null },
-            title = { Text(tr("Excluir “${al.name}”?", "Delete “${al.name}”?")) },
+            title = { Text(tr(R.string.delete_x_2, al.name)) },
             text = {
                 Text(
-                    tr(
-                        "${al.total} arquivo(s) (${fmtSize(al.items.sumOf { it.size })}) desta pasta vão para a lixeira do Android e ficam recuperáveis por 30 dias; o Android pede a sua confirmação." +
-                            (if (al.pending.isNotEmpty()) " Atenção: ${al.pending.size} ainda não têm backup no Heaven Cloud." else ""),
-                        "${al.total} file(s) (${fmtSize(al.items.sumOf { it.size })}) in this folder will go to the Android trash and stay recoverable for 30 days; Android asks you to confirm." +
-                            (if (al.pending.isNotEmpty()) " Warning: ${al.pending.size} are not backed up in Heaven Cloud yet." else ""),
-                    ),
+                    tr(R.string.x_file_s_x_in_this, al.total, fmtSize(al.items.sumOf { it.size })) +
+                        (if (al.pending.isNotEmpty()) tr(R.string.warning_x_are_not_backed_up, al.pending.size) else ""),
                 )
             },
-            confirmButton = { TextButton(onClick = { deleting = null; deleteFolder(al) }) { Text(tr("Excluir pasta", "Delete folder"), color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton(onClick = { deleting = null }) { Text(tr("Cancelar", "Cancel")) } },
+            confirmButton = { TextButton(onClick = { deleting = null; deleteFolder(al) }) { Text(tr(R.string.delete_folder), color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text(tr(R.string.cancel)) } },
         )
     }
 
@@ -452,7 +455,7 @@ fun rememberLocalAlbums(vault: Vault): LocalAlbumsUi {
                 prefs.bkAlbums = prefs.bkAlbums + al.key
                 prefs.backupOff = prefs.backupOff - al.key
                 (ctx.applicationContext as VaultApp).vault.upload(list.map { it.uri }, "", false, al.name)
-                Toast.makeText(ctx, tr("Enviando ${list.size} arquivo(s)… acompanhe em Transferências", "Uploading ${list.size} file(s)… track in Transfers"), Toast.LENGTH_LONG).show()
+                Toast.makeText(ctx, tr(R.string.uploading_x_file_s_track_in, list.size), Toast.LENGTH_LONG).show()
             }
         },
         askAll = { sheet = it },
@@ -463,7 +466,7 @@ fun rememberLocalAlbums(vault: Vault): LocalAlbumsUi {
             if (on) prefs.bkAlbums = prefs.bkAlbums + al.key
             val sync = (ctx.applicationContext as VaultApp).sync
             sync.setFolderBackup(al.key, on)
-            if (on && !sync.enabled.value) Toast.makeText(ctx, tr("Pasta marcada. Ligue a sincronização automática para enviar.", "Folder selected. Turn on automatic sync to upload."), Toast.LENGTH_LONG).show()
+            if (on && !sync.enabled.value) Toast.makeText(ctx, tr(R.string.folder_selected_turn_on_automatic_sync), Toast.LENGTH_LONG).show()
         },
     )
 }
@@ -471,28 +474,6 @@ fun rememberLocalAlbums(vault: Vault): LocalAlbumsUi {
 // ======================================================================
 // Página
 // ======================================================================
-
-@Composable
-private fun Donut(parts: List<Pair<Float, Color>>, track: Color, modifier: Modifier) {
-    Canvas(modifier) {
-        val sw = 16.dp.toPx()
-        val d = size.minDimension - sw
-        val tl = Offset((size.width - d) / 2f, (size.height - d) / 2f)
-        val box = Size(d, d)
-        drawArc(track, 0f, 360f, false, tl, box, style = Stroke(sw))
-        val total = parts.sumOf { it.first.toDouble() }.toFloat()
-        if (total > 0f) {
-            var start = -90f
-            for ((v, c) in parts) {
-                val sweep = 360f * v / total
-                if (sweep > 0f) {
-                    drawArc(c, start, (sweep - 2f).coerceAtLeast(0.6f), false, tl, box, style = Stroke(sw, cap = StrokeCap.Butt))
-                    start += sweep
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun SectionTitle(text: String) = SettingsLabel(text)
@@ -512,11 +493,13 @@ private fun KvRow(k: String, v: String) {
 
 // Guardados entre aberturas da tela: evita recalcular do zero (e piscar) toda vez que a página abre.
 private var lastCache: List<Pair<String, Long>>? = null
+private var lastCloudTotals = List(3) { 0 to 0L }
 private var lastScan: FreeScan? = null
 
 /** Símbolo de infinito em degradê, com um brilho suave (o espaço no Telegram não tem limite). */
 @Composable
 private fun InfinitySymbol(modifier: Modifier) {
+    val accent = MaterialTheme.colorScheme.primary
     androidx.compose.foundation.Canvas(modifier) {
         val w = size.width
         val h = size.height
@@ -528,7 +511,7 @@ private fun InfinitySymbol(modifier: Modifier) {
             cubicTo(w * 0.07f, h * 0.86f, w * 0.36f, h * 0.80f, w * 0.50f, h * 0.50f)
             close()
         }
-        val brush = androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(Color(0xFF22E6F2), Color(0xFF4DA8FF)))
+        val brush = androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(androidx.compose.ui.graphics.lerp(accent, Color.White, 0.3f), accent))
         fun line(width: Float, alpha: Float) = drawPath(
             path, brush, alpha,
             androidx.compose.ui.graphics.drawscope.Stroke(width, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round),
@@ -552,17 +535,17 @@ fun StoragePage(app: VaultApp) {
     val transferring = transfers.any { it.state == TState.Active || it.state == TState.Preparing }
 
     // ---- nuvem: mesma regra das abas (Galeria = foto/vídeo na raiz que não é "arquivo") ----
-    val stats = remember(items) {
-        val g = items.filter { it.showInGallery && it.folder.isEmpty() }
-        val photos = g.filter { !it.isVideo }
-        val videos = g.filter { it.isVideo }
-        val others = items.filter { !(it.showInGallery && it.folder.isEmpty()) }
-        listOf(
-            Triple(tr("Fotos", "Photos"), photos.size, photos.sumOf { it.size }),
-            Triple(tr("Vídeos", "Videos"), videos.size, videos.sumOf { it.size }),
-            Triple(tr("Arquivos", "Files"), others.size, others.sumOf { it.size }),
-        )
+    val totals by produceState(lastCloudTotals, items) {
+        value = withContext(Dispatchers.Default) {
+            val g = items.filter { it.showInGallery && it.folder.isEmpty() }
+            val photos = g.filter { !it.isVideo }
+            val videos = g.filter { it.isVideo }
+            val others = items.filter { !(it.showInGallery && it.folder.isEmpty()) }
+            listOf(photos, videos, others).map { l -> l.size to l.sumOf { it.size } }
+        }
+        lastCloudTotals = value
     }
+    val stats = listOf(R.string.photos, R.string.videos, R.string.files).mapIndexed { i, label -> Triple(tr(label), totals[i].first, totals[i].second) }
     val catIcons: List<ImageVector> = listOf(Ic.Image, Ic.Play, Ic.File)
     val catColors = listOf(cs.primary, cs.tertiary, cs.secondary)
     val totalBytes = stats.sumOf { it.third }
@@ -601,8 +584,8 @@ fun StoragePage(app: VaultApp) {
 
     fun finishRun(r: TrashRun, cancelled: Boolean) {
         run = null
-        val msg = if (r.count == 0) "Nada foi movido." else
-            "${r.count} arquivo(s) na lixeira do Android · ${fmtSize(r.freed)} liberados" + (if (cancelled) " (parou no meio)" else "")
+        val msg = if (r.count == 0) tr(R.string.nothing_was_moved) else
+            tr(R.string.x_file_s_in_the_android, r.count, fmtSize(r.freed)) + (if (cancelled) tr(R.string.stopped_halfway) else "")
         Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
         scanTick++
         tick++
@@ -614,7 +597,7 @@ fun StoragePage(app: VaultApp) {
             val sender = trashSender(ctx, r.chunks[r.i].map { it.uri })
             launcherRef[0]?.launch(IntentSenderRequest.Builder(sender).build())
         } catch (e: Throwable) {
-            Toast.makeText(ctx, e.message ?: tr("Não foi possível pedir a permissão", "Couldn't request permission"), Toast.LENGTH_LONG).show()
+            Toast.makeText(ctx, e.message ?: tr(R.string.couldn_t_request_permission), Toast.LENGTH_LONG).show()
             finishRun(r, true)
         }
     }
@@ -635,30 +618,31 @@ fun StoragePage(app: VaultApp) {
 
     // Atualizar a lista: só puxando para baixo (pull-to-refresh).
     PullToRefreshBox(isRefreshing = loadingNow, onRefresh = { vault.reload() }) {
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = LocalPagePad.current)) {
+        PageHeader()
         // ---------- resumo da nuvem ----------
-        SectionTitle(tr("Nuvem", "Cloud"))
+        SectionTitle(tr(R.string.cloud))
         Card {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 InfinitySymbol(Modifier.size(width = 92.dp, height = 56.dp))
                 Spacer(Modifier.width(18.dp))
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("${fmtSize(totalBytes)} " + tr("usados", "used"), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
+                        Text("${fmtSize(totalBytes)} " + tr(R.string.used), fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            tr("no cofre", "in vault"), fontSize = 11.sp, color = cs.primary,
+                            tr(R.string.in_vault), fontSize = 11.sp, color = cs.primary,
                             modifier = Modifier.clip(RoundedCornerShape(50)).background(cs.primary.copy(alpha = 0.16f)).padding(horizontal = 9.dp, vertical = 3.dp),
                         )
                     }
-                    Text(tr("Sem limite de espaço", "No storage limit"), fontSize = 12.sp, color = cs.onSurfaceVariant)
+                    Text(tr(R.string.no_storage_limit), fontSize = 12.sp, color = cs.onSurfaceVariant)
                     Spacer(Modifier.height(4.dp))
-                    Text(tr("Salvo nas Mensagens Salvas · ${items.size} itens", "Saved in Saved Messages · ${items.size} items"), fontSize = 11.sp, color = cs.onSurfaceVariant)
+                    Text(tr(R.string.saved_in_saved_messages_x_items, items.size), fontSize = 11.sp, color = cs.onSurfaceVariant)
                 }
             }
             if (loadingNow) {
                 Spacer(Modifier.height(10.dp))
-                Text(tr("Atualizando a lista… os números podem mudar.", "Updating the list… numbers may change."), fontSize = 12.sp, color = cs.onSurfaceVariant)
+                Text(tr(R.string.updating_the_list_numbers_may_change), fontSize = 12.sp, color = cs.onSurfaceVariant)
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -668,27 +652,27 @@ fun StoragePage(app: VaultApp) {
                     Icon(catIcons[i], null, tint = catColors[i], modifier = Modifier.size(20.dp))
                     Spacer(Modifier.height(4.dp))
                     Text(s.first, fontSize = 14.sp)
-                    Text("${s.second} itens", fontSize = 11.sp, color = cs.onSurfaceVariant)
+                    Text(tr(R.string.x_items, s.second), fontSize = 11.sp, color = cs.onSurfaceVariant)
                     Text(fmtSize(s.third), fontSize = 13.sp, color = catColors[i])
                 } }
             }
         }
 
         // ---------- neste aparelho ----------
-        SectionTitle(tr("Neste aparelho", "On this device"))
+        SectionTitle(tr(R.string.on_this_device))
         Card {
             if (dev != null) {
                 val used = (dev.first - dev.second).coerceAtLeast(0L)
-                Text("Livre: ${fmtSize(dev.second)} de ${fmtSize(dev.first)}", fontSize = 14.sp)
+                Text(tr(R.string.free_x_of_x, fmtSize(dev.second), fmtSize(dev.first)), fontSize = 14.sp)
                 Spacer(Modifier.height(6.dp))
                 LinearProgressIndicator(progress = { (used.toFloat() / dev.first.toFloat()).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape))
                 Spacer(Modifier.height(8.dp))
             }
             val rows = cache
-            if (rows == null) Text("Calculando…", color = cs.onSurfaceVariant)
+            if (rows == null) Text(tr(R.string.calculating), color = cs.onSurfaceVariant)
             else {
                 rows.forEach { (k, v) -> KvRow(k, fmtSize(v)) }
-                KvRow(tr("Total do cache", "Total cache"), fmtSize(rows.sumOf { it.second }))
+                KvRow(tr(R.string.total_cache), fmtSize(rows.sumOf { it.second }))
             }
             Spacer(Modifier.height(10.dp))
             Button(
@@ -698,62 +682,62 @@ fun StoragePage(app: VaultApp) {
                     scope.launch {
                         clearing = true
                         val before = cache?.sumOf { it.second } ?: 0L
-                        runCatching { vault.clearCache() }.onFailure { Toast.makeText(ctx, it.message ?: tr("Erro", "Error"), Toast.LENGTH_LONG).show() }
+                        runCatching { vault.clearCache() }.onFailure { Toast.makeText(ctx, it.message ?: tr(R.string.error), Toast.LENGTH_LONG).show() }
                         val after = vault.cacheBreakdown()
                         cache = after
-                        freedMsg = "Liberados ${fmtSize((before - after.sumOf { it.second }).coerceAtLeast(0L))}"
+                        freedMsg = tr(R.string.freed_x, fmtSize((before - after.sumOf { it.second }).coerceAtLeast(0L)))
                         tick++
                         clearing = false
                     }
                 },
             ) {
-                if (clearing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text(tr("Limpar cache", "Clear cache"))
+                if (clearing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text(tr(R.string.clear_cache))
             }
             freedMsg?.let { Text(it, color = cs.primary, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp)) }
             Text(
-                if (transferring) tr("Espere as transferências terminarem para limpar o cache.", "Wait for transfers to finish before clearing the cache.")
-                else "O cache guarda miniaturas e arquivos já abertos. Apagar não remove nada do Telegram; tudo baixa de novo quando precisar.",
+                if (transferring) tr(R.string.wait_for_transfers_to_finish_before)
+                else tr(R.string.the_cache_keeps_thumbnails_and_files),
                 fontSize = 12.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp),
             )
         }
 
         // ---------- liberar espaço ----------
-        SectionTitle(tr("Mídia (media/)", "Media (media/)"))
+        SectionTitle(tr(R.string.media))
         Card {
             when {
                 Build.VERSION.SDK_INT < Build.VERSION_CODES.R ->
-                    Text(tr("Disponível a partir do Android 11.", "Available on Android 11 and newer."), color = cs.onSurfaceVariant)
+                    Text(tr(R.string.available_on_android_11_and_newer_2), color = cs.onSurfaceVariant)
                 !permOk -> {
-                    Text("Para achar as fotos e vídeos do aparelho que já estão no cofre, o Heaven Cloud precisa ler sua galeria. Escolha \"Permitir tudo\".", fontSize = 14.sp, color = cs.onSurfaceVariant)
+                    Text(tr(R.string.to_find_device_photos_and_videos), fontSize = 14.sp, color = cs.onSurfaceVariant)
                     Spacer(Modifier.height(12.dp))
-                    Button(modifier = Modifier.fillMaxWidth().height(44.dp), onClick = { permLauncher.launch(perms) }) { Text(tr("Permitir acesso", "Allow access")) }
+                    Button(modifier = Modifier.fillMaxWidth().height(44.dp), onClick = { permLauncher.launch(perms) }) { Text(tr(R.string.allow_access)) }
                 }
                 else -> {
                     val sc = scan
                     val r = run
                     when {
-                        loadingNow && sc == null -> Text("Espere o cofre terminar de carregar para conferir o que já foi salvo.", color = cs.onSurfaceVariant)
+                        loadingNow && sc == null -> Text(tr(R.string.wait_for_the_vault_to_finish), color = cs.onSurfaceVariant)
                         sc == null -> Row(verticalAlignment = Alignment.CenterVertically) {
                             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(12.dp))
-                            Text(tr("Conferindo a galeria…", "Checking the gallery…"), color = cs.onSurfaceVariant)
+                            Text(tr(R.string.checking_the_gallery), color = cs.onSurfaceVariant)
                         }
                         else -> {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(tr("Pronto para liberar", "Ready to free"), Modifier.weight(1f), fontSize = 15.sp)
+                                Text(tr(R.string.ready_to_free), Modifier.weight(1f), fontSize = 15.sp)
                                 Text(fmtSize(sc!!.bytes), fontSize = 18.sp, color = cs.primary)
                             }
-                            Text("${sc!!.files.size} arquivo(s) já estão no cofre (mesmo nome e tamanho exato).", fontSize = 13.sp, color = cs.onSurfaceVariant)
+                            Text(tr(R.string.x_file_s_are_already_in, sc!!.files.size), fontSize = 13.sp, color = cs.onSurfaceVariant)
                             Spacer(Modifier.height(10.dp))
                             Button(
                                 modifier = Modifier.fillMaxWidth().height(44.dp),
                                 enabled = sc!!.files.isNotEmpty() && r == null,
                                 onClick = { confirm = true },
                             ) {
-                                Text(if (r != null) "Lote ${r.i + 1} de ${r.chunks.size}…" else "Liberar espaço")
+                                Text(if (r != null) tr(R.string.batch_x_of_x, r.i + 1, r.chunks.size) else tr(R.string.free_up_space))
                             }
                             Text(
-                                "Os arquivos vão para a lixeira do Android e ficam recuperáveis por 30 dias. O Android pede a sua confirmação antes. Nada é apagado do cofre.",
+                                tr(R.string.files_go_to_the_android_trash),
                                 fontSize = 12.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp),
                             )
                         }
@@ -763,7 +747,7 @@ fun StoragePage(app: VaultApp) {
         }
 
 
-        SectionTitle(tr("Arquivos (files/)", "Files (files/)"))
+        SectionTitle(tr(R.string.files))
         FilesCleanupCard(vault, loadingNow)
     }
     }
@@ -772,11 +756,10 @@ fun StoragePage(app: VaultApp) {
         val sc = scan
         GlassAlertDialog(
             onDismissRequest = { confirm = false },
-            title = { Text(tr("Liberar espaço no aparelho?", "Free up space on this device?")) },
+            title = { Text(tr(R.string.free_up_space_on_this_device)) },
             text = {
                 Text(
-                    "${sc?.files?.size ?: 0} arquivo(s) (${fmtSize(sc?.bytes ?: 0L)}) que já estão no cofre serão movidos para a lixeira do Android, onde ficam 30 dias antes de sumir de vez. " +
-                        tr("O Android vai pedir confirmação, em lotes de até 1.500 itens.", "Android will ask for confirmation, in batches of up to 1,500 items."),
+                    tr(R.string.x_file_s_x_already_in, sc?.files?.size ?: 0, fmtSize(sc?.bytes ?: 0L)),
                 )
             },
             confirmButton = {
@@ -788,9 +771,9 @@ fun StoragePage(app: VaultApp) {
                         run = nr
                         launchChunk(nr)
                     }
-                }) { Text(tr("Continuar", "Continue")) }
+                }) { Text(tr(R.string.continue_label)) }
             },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text(tr("Cancelar", "Cancel")) } },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text(tr(R.string.cancel)) } },
         )
     }
 }
@@ -811,23 +794,55 @@ private class LocalFile(val file: java.io.File, val size: Long, val group: Strin
 private fun originOf(rel: String): String {
     val p = rel.split('/').dropLast(1)
     return when {
-        rel.startsWith("Download/HeavenCloud/files/") -> p.getOrNull(3).orEmpty()
-        rel.startsWith("Download/HeavenCloud/") -> ""
         p.isEmpty() -> ""
         p[0] in STD_DIRS -> p.getOrNull(1).orEmpty()
         else -> p[0]
     }
 }
 
-private suspend fun scanFiles(vault: Vault): List<LocalFile> = withContext(Dispatchers.IO) {
-    val keys = vault.itemsAll.value.filter { it.parts.isEmpty() && it.size > 0 && isSynced(vault, it) }.map { it.name + "|" + it.size }.toHashSet()
-    val root = Environment.getExternalStorageDirectory()
-    root.walkTopDown()
-        .onEnter { it == root || (!it.name.startsWith(".") && !(it.parentFile == root && it.name == "Android")) }
-        .filter { it.isFile && !it.name.startsWith(".") && it.extension.lowercase() !in MEDIA_EXT }
-        .filter { (it.name.replace(UNSAFE_NAME, "_") + "|" + it.length()) in keys }
-        .map { LocalFile(it, it.length(), originOf(it.relativeTo(root).invariantSeparatorsPath)) }
-        .toList()
+private suspend fun scanFiles(ctx: Context, vault: Vault): List<LocalFile> = withContext(Dispatchers.IO) {
+    // Fotos e vídeos guardados na aba Arquivos também entram aqui (mkv, mp4 etc.); os da Galeria ficam no card de mídia.
+    val all = VaultNames()
+    val inFiles = VaultNames()
+    for (x in vault.itemsAll.value) {
+        if (x.parts.isNotEmpty() || x.size <= 0 || !isSynced(vault, x)) continue
+        all.add(x.name, x.size)
+        if (!x.showInGallery || x.folder.isNotEmpty()) inFiles.add(x.name, x.size)
+    }
+    // Memória interna e cartão SD (a raiz do cartão é o que vem antes de "/Android/" na pasta do app nele).
+    val roots = (listOf(Environment.getExternalStorageDirectory()) +
+        ctx.getExternalFilesDirs(null).filterNotNull().map { java.io.File(it.path.substringBefore("/Android/")) }).distinctBy { it.path }
+    roots.flatMap { root ->
+        // Downloads feitos pelo próprio Heaven Cloud não são oferecidos para apagar (mesma regra da limpeza de fotos e vídeos).
+        val own = java.io.File(root, "Download/HeavenCloud")
+        val android = java.io.File(root, "Android")
+        root.walkTopDown()
+            // Todas as pastas, inclusive as ocultas; só a pasta Android (dados de apps) fica de fora.
+            .onEnter { it == root || (it != own && it != android && it.name != ".thumbnails") }
+            // Arquivos que começam com ponto ficam de fora: é assim que o Android nomeia o que já está na lixeira.
+            .filter { it.isFile && !it.name.startsWith(".") }
+            .filter { (if (it.extension.lowercase() in MEDIA_EXT) inFiles else all).has(it.name, it.length()) }
+            .map { LocalFile(it, it.length(), originOf(it.relativeTo(root).invariantSeparatorsPath)) }
+            .toList()
+    }
+}
+
+/** Manda a foto/vídeo para a lixeira (30 dias). Se não der, o arquivo fica onde está: nunca apaga de vez. */
+private suspend fun trashFile(ctx: Context, file: java.io.File): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false
+    return runCatching {
+        val base = MediaStore.Files.getContentUri("external")
+        val indexed = ctx.contentResolver.query(base, arrayOf(MediaStore.MediaColumns._ID), MediaStore.MediaColumns.DATA + "=?", arrayOf(file.path), null)
+            ?.use { c -> if (c.moveToFirst()) ContentUris.withAppendedId(base, c.getLong(0)) else null }
+        // Ainda fora do índice do Android: manda indexar antes.
+        val uri = indexed ?: kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+            kotlinx.coroutines.suspendCancellableCoroutine<Uri?> { cont ->
+                android.media.MediaScannerConnection.scanFile(ctx, arrayOf(file.path), null) { _, u -> if (cont.isActive) cont.resumeWith(Result.success(u)) }
+            }
+        } ?: return false
+        val values = android.content.ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, 1) }
+        ctx.contentResolver.update(uri, values, null, null) > 0
+    }.getOrDefault(false)
 }
 
 @Composable
@@ -844,34 +859,34 @@ private fun FilesCleanupCard(vault: Vault, loading: Boolean) {
     val granted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && remember(tick) { Environment.isExternalStorageManager() }
 
     LaunchedEffect(granted, loading, tick) {
-        if (granted && !loading) found = runCatching { scanFiles(vault) }.getOrDefault(emptyList())
+        if (granted && !loading) found = runCatching { scanFiles(ctx.applicationContext, vault) }.getOrDefault(emptyList())
     }
 
     Card {
         val list = found
         when {
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> Text(tr("Disponível a partir do Android 11.", "Available on Android 11 and newer."))
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> Text(tr(R.string.available_on_android_11_and_newer_2))
             !granted -> {
-                Text(tr("Para achar documentos já enviados, permita o acesso a todos os arquivos.", "To find uploaded documents, allow access to all files."), fontSize = 13.sp)
+                Text(tr(R.string.to_find_uploaded_documents_allow_access), fontSize = 13.sp)
                 Button(modifier = Modifier.fillMaxWidth().padding(top = 10.dp), onClick = {
                     allow.launch(android.content.Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:${ctx.packageName}")))
-                }) { Text(tr("Permitir acesso", "Allow access")) }
+                }) { Text(tr(R.string.allow_access)) }
             }
-            list == null -> Text(tr("Conferindo os arquivos…", "Checking files…"), color = cs.onSurfaceVariant)
+            list == null -> Text(tr(R.string.checking_files), color = cs.onSurfaceVariant)
             else -> {
                 val chosen = list.filter { it.group !in off }
                 list.groupBy { it.group }.toSortedMap().forEach { (g, l) ->
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(g !in off, { on -> off = if (on) off - g else off + g })
-                        Text(g.ifEmpty { tr("Arquivos soltos", "Loose files") } + " (${l.size})", Modifier.weight(1f), fontSize = 14.sp)
+                        Text(g.ifEmpty { tr(R.string.loose_files) } + " (${l.size})", Modifier.weight(1f), fontSize = 14.sp)
                         Text(fmtSize(l.sumOf { it.size }), fontSize = 13.sp, color = cs.primary)
                     }
                 }
-                if (list.isEmpty()) Text(tr("Nenhum arquivo já enviado encontrado.", "No uploaded files found."), color = cs.onSurfaceVariant)
+                if (list.isEmpty()) Text(tr(R.string.no_uploaded_files_found), color = cs.onSurfaceVariant)
                 Button(modifier = Modifier.fillMaxWidth().padding(top = 8.dp), enabled = chosen.isNotEmpty() && !busy && !loading, onClick = { confirm = true }) {
-                    Text(if (busy) tr("Apagando…", "Deleting…") else tr("Liberar", "Free") + " " + fmtSize(chosen.sumOf { it.size }))
+                    Text(if (busy) tr(R.string.deleting) else tr(R.string.free) + " " + fmtSize(chosen.sumOf { it.size }))
                 }
-                TextButton(onClick = { found = null; tick++ }, enabled = !busy) { Text(tr("Conferir de novo", "Check again")) }
+                TextButton(onClick = { found = null; tick++ }, enabled = !busy) { Text(tr(R.string.check_again)) }
             }
         }
     }
@@ -880,8 +895,8 @@ private fun FilesCleanupCard(vault: Vault, loading: Boolean) {
         val chosen = found.orEmpty().filter { it.group !in off }
         GlassAlertDialog(
             onDismissRequest = { confirm = false },
-            title = { Text(tr("Apagar do aparelho?", "Delete from this device?")) },
-            text = { Text(tr("${chosen.size} arquivo(s) serão apagados de vez, sem lixeira. As cópias na nuvem continuam.", "${chosen.size} file(s) will be permanently deleted, with no trash. Cloud copies remain.")) },
+            title = { Text(tr(R.string.delete_from_this_device)) },
+            text = { Text(tr(R.string.x_file_s_will_be_permanently, chosen.size)) },
             confirmButton = {
                 TextButton(onClick = {
                     confirm = false
@@ -889,14 +904,22 @@ private fun FilesCleanupCard(vault: Vault, loading: Boolean) {
                     scope.launch {
                         // confere de novo na hora: o que mudou ou entrou na fila fica de fora
                         val paths = chosen.map { it.file.path }.toHashSet()
-                        val n = withContext(Dispatchers.IO) { scanFiles(vault).count { it.file.path in paths && it.file.delete() } }
-                        Toast.makeText(ctx, tr("$n arquivo(s) apagado(s)", "$n file(s) deleted"), Toast.LENGTH_LONG).show()
+                        // Fotos e vídeos vão para a lixeira do Android; o resto é apagado direto.
+                        var failed = 0
+                        val n = withContext(Dispatchers.IO) {
+                            scanFiles(ctx.applicationContext, vault).filter { it.file.path in paths }.count { local ->
+                                if (local.file.extension.lowercase() !in MEDIA_EXT) local.file.delete()
+                                else trashFile(ctx.applicationContext, local.file).also { if (!it) failed++ }
+                            }
+                        }
+                        val msg = tr(R.string.x_file_s_deleted, n) + if (failed > 0) "\n" + tr(R.string.x_not_moved_to_trash, failed) else ""
+                        Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
                         busy = false
                         tick++
                     }
-                }) { Text(tr("Apagar", "Delete")) }
+                }) { Text(tr(R.string.delete_2)) }
             },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text(tr("Cancelar", "Cancel")) } },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text(tr(R.string.cancel)) } },
         )
     }
 }

@@ -81,7 +81,7 @@ fun SelectionHost(
                 if (onUpload != null) {
                     Spacer(Modifier.width(8.dp))
                     Box(Modifier.size(64.dp).liquid(hz).clickable(onClick = onUpload), contentAlignment = Alignment.Center) {
-                        Icon(Ic.Upload, tr("Enviar", "Upload"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+                        Icon(Ic.Upload, tr(R.string.upload), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
                     }
                 }
             }
@@ -100,7 +100,7 @@ internal fun FloatingSelection(
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (pills) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.height(44.dp).liquid(hz).then(eat).padding(end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose) { Icon(Ic.Close, tr("Cancelar seleção", "Cancel selection"), tint = cs.onSurface) }
+                IconButton(onClick = onClose) { Icon(Ic.Close, tr(R.string.cancel_selection), tint = cs.onSurface) }
                 Box {
                     Text(
                         if (extras.isEmpty()) "$count" else "$count ▾", fontSize = 17.sp,
@@ -118,7 +118,7 @@ internal fun FloatingSelection(
                     drawRect(cs.onSurface, topLeft = center - androidx.compose.ui.geometry.Offset(4.dp.toPx(), 4.dp.toPx()), size = androidx.compose.ui.geometry.Size(8.dp.toPx(), 8.dp.toPx()), style = Stroke(1.8.dp.toPx()))
                 }
                 Spacer(Modifier.width(8.dp))
-                Text(tr("Selecionar tudo", "Select all"), fontSize = 15.sp, maxLines = 1)
+                Text(tr(R.string.select_all), fontSize = 15.sp, maxLines = 1)
             }
         }
         BoxWithConstraints {
@@ -154,7 +154,7 @@ internal fun FloatingSelection(
 @Composable
 fun PasteHost(
     hz: HazeState, active: Boolean, copy: Boolean, count: Int, where: String,
-    onCancel: () -> Unit, onConfirm: () -> Unit, unit: String = "item", units: String = "itens",
+    onCancel: () -> Unit, onConfirm: () -> Unit, unit: String = tr(R.string.item), units: String = tr(R.string.items),
 ) {
     if (!active) return
     val token = remember { Any() }
@@ -170,14 +170,14 @@ fun PasteHost(
                 Modifier.fillMaxWidth().height(64.dp).liquid(hz).pointerInput(Unit) { detectTapGestures { } }.padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onCancel, modifier = Modifier.size(44.dp)) { Icon(Ic.Close, tr("Cancelar", "Cancel"), tint = cs.onSurface) }
+                IconButton(onClick = onCancel, modifier = Modifier.size(44.dp)) { Icon(Ic.Close, tr(R.string.cancel), tint = cs.onSurface) }
                 Icon(if (copy) Ic.CopyO else Ic.FolderO, null, tint = cs.primary, modifier = Modifier.padding(horizontal = 6.dp).size(24.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
                     Text(if (count == 1) "1 $unit" else "$count $units", fontSize = 15.sp, lineHeight = 18.sp, maxLines = 1)
                     Text(where, fontSize = 12.sp, lineHeight = 14.sp, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 TextButton(onClick = onConfirm) {
-                    Text(if (copy) tr("Colar aqui", "Paste here") else tr("Mover aqui", "Move here"), color = cs.primary, maxLines = 1)
+                    Text(if (copy) tr(R.string.paste_here) else tr(R.string.move_here), color = cs.primary, maxLines = 1)
                 }
             }
         }

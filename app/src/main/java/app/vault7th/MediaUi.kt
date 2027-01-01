@@ -140,7 +140,7 @@ fun InfoBottomSheet(dateMs: Long, onDismiss: () -> Unit, content: @Composable ()
             ) {
                 Column(Modifier.padding(horizontal = 4.dp).padding(bottom = 6.dp)) {
                     Text(
-                        SimpleDateFormat("EEEE, d 'de' MMMM 'de' yyyy", Locale("pt", "BR")).format(Date(dateMs)),
+                        SimpleDateFormat(tr(R.string.date_weekday_full), Locale.getDefault()).format(Date(dateMs)),
                         color = cs.onSurface, fontSize = 21.sp, lineHeight = 27.sp, fontWeight = FontWeight.Bold,
                     )
                     Text(fmtTime(dateMs), color = cs.onSurfaceVariant, fontSize = 15.sp)
@@ -208,4 +208,4 @@ fun InfoChip(text: String) = Text(
 
 /** "image/jpeg" -> "JPEG"; sem tipo conhecido, usa a extensão. */
 fun typeLabel(mime: String, name: String): String =
-    mime.substringAfter('/', "").ifBlank { name.substringAfterLast('.', "") }.removePrefix("x-").uppercase().ifBlank { "Arquivo" }
+    mime.substringAfter('/', "").ifBlank { name.substringAfterLast('.', "") }.removePrefix("x-").uppercase().ifBlank { tr(R.string.file) }

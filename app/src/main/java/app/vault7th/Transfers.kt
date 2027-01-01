@@ -29,7 +29,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 private fun isActive(t: Transfer) = t.state == TState.Active || t.state == TState.Preparing
 
@@ -57,7 +56,7 @@ private fun openSaved(ctx: Context, t: Transfer, share: Boolean): Boolean {
     try {
         ctx.startActivity(out)
     } catch (_: Throwable) {
-        Toast.makeText(ctx, "Nenhum app encontrado para abrir este arquivo", Toast.LENGTH_LONG).show()
+        Toast.makeText(ctx, tr(R.string.no_app_found_to_open_this), Toast.LENGTH_LONG).show()
     }
     return true
 }
@@ -115,14 +114,15 @@ fun TransfersPage(vault: Vault, side: Dp = 16.dp) {
     // Uma única lista rolável para a página inteira: antes os itens "em andamento" ficavam fixos acima
     // de uma LazyColumn separada, e com muitos arquivos eles ocupavam a tela toda e nada rolava.
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 130.dp)) {
+        item(key = "header") { PageHeader() }
         // ---------- resumo ----------
         item(key = "summary") {
-            Box(Modifier.padding(horizontal = side)) { SettingsLabel(tr("Resumo", "Summary")) }
+            Box(Modifier.padding(horizontal = side)) { SettingsLabel(tr(R.string.summary)) }
             SettingsCard(Modifier.padding(horizontal = side)) {
                 Column(Modifier.fillMaxWidth().padding(vertical = 16.dp, horizontal = 8.dp)) {
                     Row(Modifier.fillMaxWidth()) {
                         Stat("$dlDone", "baixados", if (dlBytes > 0) fmtSize(dlBytes) else " ", Modifier.weight(1f), if (hasDl) cs.primary else cs.onSurface)
-                        Stat("$running", if (paused) "na fila (pausado)" else "em andamento", if (leftBytes > 0) "faltam ${fmtSize(leftBytes)}" else " ", Modifier.weight(1f), cs.onSurface)
+                        Stat("$running", if (paused) tr(R.string.queued_paused) else tr(R.string.in_progress), if (leftBytes > 0) tr(R.string.x_left, fmtSize(leftBytes)) else " ", Modifier.weight(1f), cs.onSurface)
                         Stat("$upDone", "enviados", " ", Modifier.weight(1f), if (ups.any { isActive(it) }) TransferGreen else cs.onSurface)
                     }
                     if (failed > 0) {
@@ -136,7 +136,7 @@ fun TransfersPage(vault: Vault, side: Dp = 16.dp) {
         // ---------- filtros ----------
         item(key = "filters") {
             SettingsSegmented(
-                listOf(0 to "Todos · ${uniq.size}", 1 to "Downloads · ${downs.size}", 2 to "Envios · ${ups.size}"),
+                listOf(0 to tr(R.string.all_x, uniq.size), 1 to tr(R.string.downloads_x, downs.size), 2 to tr(R.string.uploads_x, ups.size)),
                 filter, Modifier.padding(start = side, end = side, top = 12.dp, bottom = 4.dp),
             ) { filter = it }
         }
@@ -147,14 +147,14 @@ fun TransfersPage(vault: Vault, side: Dp = 16.dp) {
                 Column {
                     Row(Modifier.fillMaxWidth().padding(horizontal = side, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilledTonalButton(modifier = Modifier.weight(1f), onClick = { vault.setDownloadsPaused(!paused) }) {
-                            Text(if (paused) "Retomar todos" else "Pausar todos", maxLines = 1)
+                            Text(if (paused) tr(R.string.resume_all) else tr(R.string.pause_all), maxLines = 1)
                         }
                         OutlinedButton(modifier = Modifier.weight(1f), onClick = { vault.setDownloadsPaused(false); vault.cancelDownloads(); vault.cancelUploads() }) {
-                            Text("Cancelar todos", maxLines = 1)
+                            Text(tr(R.string.cancel_all), maxLines = 1)
                         }
                     }
                     if (paused) Text(
-                        "Pausado: o que já está em andamento termina e a fila espera.",
+                        tr(R.string.paused_transfers_in_progress_will_finish),
                         fontSize = 12.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp, vertical = 2.dp),
                     )
                 }
@@ -165,14 +165,14 @@ fun TransfersPage(vault: Vault, side: Dp = 16.dp) {
             Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (activeNow.isNotEmpty()) {
                     val upN = activeNow.count { it.up }
-                    val headerText = when { upN == activeNow.size -> "Enviando agora"; upN == 0 -> "Baixando agora"; else -> "Em andamento agora" }
+                    val headerText = when { upN == activeNow.size -> tr(R.string.uploading_now); upN == 0 -> tr(R.string.downloading_now); else -> tr(R.string.in_progress_now) }
                     Text(headerText, fontSize = 14.sp, color = if (upN == activeNow.size) TransferGreen else cs.primary, maxLines = 1)
                 } else if (failedDownloads.isNotEmpty()) {
-                    TextButton(onClick = { vault.retryDownloads(failedDownloads) }, contentPadding = PaddingValues(0.dp)) { Text("Tentar falhos") }
+                    TextButton(onClick = { vault.retryDownloads(failedDownloads) }, contentPadding = PaddingValues(0.dp)) { Text(tr(R.string.retry_failed)) }
                 }
                 Spacer(Modifier.weight(1f))
-                if (activeNow.isNotEmpty() && failedDownloads.isNotEmpty()) TextButton(onClick = { vault.retryDownloads(failedDownloads) }) { Text("Tentar falhos") }
-                if (hasFinished) TextButton(onClick = { vault.clearFinishedTransfers() }) { Text("Limpar concluídas") }
+                if (activeNow.isNotEmpty() && failedDownloads.isNotEmpty()) TextButton(onClick = { vault.retryDownloads(failedDownloads) }) { Text(tr(R.string.retry_failed)) }
+                if (hasFinished) TextButton(onClick = { vault.clearFinishedTransfers() }) { Text(tr(R.string.clear_completed)) }
             }
         }
 
@@ -180,7 +180,7 @@ fun TransfersPage(vault: Vault, side: Dp = 16.dp) {
             item(key = "empty") {
                 Box(Modifier.fillParentMaxWidth().padding(vertical = 64.dp, horizontal = 24.dp), contentAlignment = Alignment.Center) {
                     Text(
-                        when (filter) { 1 -> "Nenhum download ainda."; 2 -> "Nenhum envio ainda."; else -> "Nenhuma transferência." },
+                        when (filter) { 1 -> tr(R.string.no_downloads_yet); 2 -> tr(R.string.no_uploads_yet); else -> tr(R.string.no_transfers) },
                         color = cs.onSurfaceVariant, textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     )
                 }
@@ -207,17 +207,17 @@ fun TransfersPage(vault: Vault, side: Dp = 16.dp) {
                 fun open(share: Boolean) {
                     sheet = null
                     if (!openSaved(ctx, t, share)) {
-                        Toast.makeText(ctx, "O arquivo salvo não foi encontrado. Baixe de novo.", Toast.LENGTH_LONG).show()
+                        Toast.makeText(ctx, tr(R.string.the_saved_file_wasn_t_found), Toast.LENGTH_LONG).show()
                     }
                 }
-                Button(modifier = Modifier.fillMaxWidth().height(50.dp), onClick = { open(false) }) { Text("Abrir") }
+                Button(modifier = Modifier.fillMaxWidth().height(50.dp), onClick = { open(false) }) { Text(tr(R.string.open)) }
                 Spacer(Modifier.height(8.dp))
-                OutlinedButton(modifier = Modifier.fillMaxWidth().height(50.dp), onClick = { open(true) }) { Text("Compartilhar arquivo") }
+                OutlinedButton(modifier = Modifier.fillMaxWidth().height(50.dp), onClick = { open(true) }) { Text(tr(R.string.share_file)) }
                 if (t.item != null) {
                     Spacer(Modifier.height(8.dp))
-                    OutlinedButton(modifier = Modifier.fillMaxWidth().height(50.dp), onClick = { sheet = null; vault.retryDownload(t) }) { Text("Baixar de novo") }
+                    OutlinedButton(modifier = Modifier.fillMaxWidth().height(50.dp), onClick = { sheet = null; vault.retryDownload(t) }) { Text(tr(R.string.download_again)) }
                 }
-                TextButton(modifier = Modifier.fillMaxWidth(), onClick = { vault.removeTransfer(t.id); sheet = null }) { Text("Remover da lista") }
+                TextButton(modifier = Modifier.fillMaxWidth(), onClick = { vault.removeTransfer(t.id); sheet = null }) { Text(tr(R.string.remove_from_list)) }
             }
         }
     }
@@ -240,42 +240,42 @@ private fun TransferRow(t: Transfer, vault: Vault, now: Long, onSheet: (Transfer
     ) {
         Box(Modifier.size(64.dp).clip(RoundedCornerShape(10.dp)).background(cs.surfaceVariant), contentAlignment = Alignment.Center) {
             if (it0 != null && (it0.thumbFileId != 0 || it0.isVideo || it0.isImage)) Thumb(it0, vault, Modifier.fillMaxSize())
-            else UriThumb(t.src ?: t.uri, fallback = { Icon(if (t.up) Ic.Upload else Ic.File, null, tint = cs.onSurfaceVariant) })
+            else UriThumb(t.src ?: t.uri, fallback = { FileTypeIcon(t.name, Modifier.size(44.dp)) })
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text((if (t.up) "↑ " else "") + t.name, fontSize = 15.sp, lineHeight = 19.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, textAlign = androidx.compose.ui.text.style.TextAlign.Start)
             val sz = if (tsize(t) > 0) fmtSize(tsize(t)) + "  ·  " else ""
             when (t.state) {
-                TState.Preparing -> Text(sz + (if (t.up) "Preparando…" else "Na fila"), fontSize = 13.sp, color = cs.onSurfaceVariant)
+                TState.Preparing -> Text(sz + (if (t.up) tr(R.string.preparing) else tr(R.string.queued)), fontSize = 13.sp, color = cs.onSurfaceVariant)
                 TState.Active -> {
                     val total = tsize(t)
                     val left = if (!t.up && total > 0) fmtSize((total * (1f - t.progress)).toLong().coerceAtLeast(0)) else ""
-                    Text(sz + (if (t.up) "Enviando " else "Baixando ") + "${(t.progress * 100).toInt()}%" + (if (left.isNotEmpty()) "  ·  faltam $left" else ""), fontSize = 13.sp, color = cs.onSurfaceVariant)
+                    Text(sz + (if (t.up) tr(R.string.uploading) else tr(R.string.downloading)) + "${(t.progress * 100).toInt()}%" + (if (left.isNotEmpty()) tr(R.string.x_left_2, left) else ""), fontSize = 13.sp, color = cs.onSurfaceVariant)
                     // Sem cronômetro (nem velocidade) enquanto o item ainda espera a vez: só quem está mesmo transferindo mostra tempo.
                     val moving = t.progress > 0f || t.speedBps > 0
                     if (moving) {
                         val spd = if (t.speedBps > 0) fmtSpeed(t.speedBps) else "calculando…"
-                        val eta = if (t.etaSec >= 0) "termina em ${fmtClock(t.etaSec)}" else "calculando tempo…"
+                        val eta = if (t.etaSec >= 0) tr(R.string.done_in_x, fmtClock(t.etaSec)) else tr(R.string.estimating_time)
                         val spent = if (!t.up && t.startedAt > 0) "gasto ${fmtClock((now - t.startedAt) / 1000)}" else ""
                         Text(listOf(spd, eta, spent).filter { it.isNotEmpty() }.joinToString("  ·  "), fontSize = 12.sp, color = cs.onSurfaceVariant)
-                    } else Text(if (t.up) "Aguardando a vez" else "Aguardando a vez  ·  gasto —", fontSize = 12.sp, color = cs.onSurfaceVariant)
+                    } else Text(if (t.up) tr(R.string.waiting_its_turn) else tr(R.string.waiting_its_turn_elapsed), fontSize = 12.sp, color = cs.onSurfaceVariant)
                     Spacer(Modifier.height(6.dp))
                     LinearProgressIndicator(progress = { t.progress }, modifier = Modifier.fillMaxWidth(), color = if (t.up) TransferGreen else cs.primary)
                 }
                 TState.Done -> {
-                    val took = if (t.startedAt > 0 && t.doneAt >= t.startedAt) "  ·  em ${fmtClock((t.doneAt - t.startedAt) / 1000)}" else ""
-                    Text(sz + (if (t.up) "Enviado" else "Salvo no dispositivo") + took, fontSize = 13.sp, color = if (t.up) TransferGreen else cs.primary)
+                    val took = if (t.startedAt > 0 && t.doneAt >= t.startedAt) tr(R.string.took_time, fmtClock((t.doneAt - t.startedAt) / 1000)) else ""
+                    Text(sz + (if (t.up) tr(R.string.uploaded_2) else tr(R.string.saved_on_device)) + took, fontSize = 13.sp, color = if (t.up) TransferGreen else cs.primary)
                     t.path?.let { Text("/storage/emulated/0/$it", fontSize = 12.sp, color = cs.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis) }
                 }
                 TState.Failed -> {
-                    Text("Falhou: ${t.error ?: ""}", fontSize = 13.sp, color = cs.error, maxLines = 3, overflow = TextOverflow.Ellipsis)
-                    if (it0 != null) Text("Toque para tentar de novo", fontSize = 12.sp, color = cs.primary)
+                    Text(tr(R.string.failed_x, t.error ?: ""), fontSize = 13.sp, color = cs.error, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    if (it0 != null) Text(tr(R.string.tap_to_try_again), fontSize = 12.sp, color = cs.primary)
                 }
             }
         }
         IconButton(onClick = { vault.removeTransfer(t.id) }) {
-            Icon(Ic.Delete, if (isActive(t) && !t.up) "Cancelar" else "Remover da lista", tint = cs.onSurfaceVariant)
+            Icon(Ic.Delete, if (isActive(t) && !t.up) tr(R.string.cancel) else tr(R.string.remove_from_list), tint = cs.onSurfaceVariant)
         }
     }
 }

@@ -33,7 +33,6 @@ fun CofreScreen(vault: Vault, prefs: Prefs, hz: HazeState, onClose: () -> Unit) 
     val all by vault.itemsAll.collectAsState()
     val roots by vault.secretRoots.collectAsState()
     val registry by vault.registryFolders.collectAsState()
-    val public by vault.items.collectAsState()
     var path by remember { mutableStateOf("") }
     var viewer by remember { mutableStateOf<Pair<List<VaultItem>, Int>?>(null) }
     var sheet by remember { mutableStateOf<VaultItem?>(null) }
@@ -70,11 +69,11 @@ fun CofreScreen(vault: Vault, prefs: Prefs, hz: HazeState, onClose: () -> Unit) 
     Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).pointerInput(Unit) {}.statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { if (path.isEmpty()) onClose() else path = "" }) { Icon(Ic.Back, "Voltar") }
-            Text(path.substringAfterLast('/').ifEmpty { "Cofre" }, fontSize = 22.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            IconButton(onClick = { if (path.isEmpty()) onClose() else path = "" }) { Icon(Ic.Back, tr(R.string.back)) }
+            Text(path.substringAfterLast('/').ifEmpty { tr(R.string.vault) }, fontSize = 22.sp, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             ViewMenu(view)
         }
-        if (folders.isEmpty() && files.isEmpty()) Text("Nada aqui. Selecione itens no app e toque no ícone do Cofre.", Modifier.padding(24.dp))
+        if (folders.isEmpty() && files.isEmpty()) Text(tr(R.string.nothing_here_select_items_in_the), Modifier.padding(24.dp))
         LazyVerticalGrid(
             GridCells.Fixed(if (view.grid) view.cols else 1), Modifier.fillMaxSize().pinchFiles({ view.grid }, { view.level }) { view.level = it },
             contentPadding = PaddingValues(bottom = 130.dp),
@@ -84,7 +83,7 @@ fun CofreScreen(vault: Vault, prefs: Prefs, hz: HazeState, onClose: () -> Unit) 
                 val name = f.substringAfterLast('/')
                 val long = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); toggleF(f) }
                 val tap = { if (selecting) toggleF(f) else path = f }
-                if (view.grid) FolderCard(name, "${inside.size} itens", inside.firstOrNull { it.isMedia }, vault, Modifier.padding(horizontal = 6.dp, vertical = 5.dp), fav = false, selected = f in selF, onLong = long) { tap() }
+                if (view.grid) FolderCard(name, tr(R.string.x_items, inside.size), inside.firstOrNull { it.isMedia }, vault, Modifier.padding(horizontal = 6.dp, vertical = 5.dp), fav = false, selected = f in selF, onLong = long) { tap() }
                 else Row(
                     Modifier.fillMaxWidth().background(if (f in selF) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else Color.Transparent)
                         .combinedClickable(onClick = { tap() }, onLongClick = long)
@@ -111,7 +110,7 @@ fun CofreScreen(vault: Vault, prefs: Prefs, hz: HazeState, onClose: () -> Unit) 
     if (selecting) {
     val takeOut: () -> Unit = {
         // Dentro de uma pasta guardada o item segue a pasta: restaura-se a pasta inteira, no início do Cofre.
-        if (path.isNotEmpty()) Toast.makeText(ctx, "Restaure a pasta inteira no início do Cofre", Toast.LENGTH_SHORT).show()
+        if (path.isNotEmpty()) Toast.makeText(ctx, tr(R.string.restore_the_whole_folder_from_the), Toast.LENGTH_SHORT).show()
         else { vault.setSecret(files.filter { it.msgId in selI }, selF.toList(), false); clear() }
     }
         val chosen = { files.filter { it.msgId in selI } }
@@ -119,24 +118,24 @@ fun CofreScreen(vault: Vault, prefs: Prefs, hz: HazeState, onClose: () -> Unit) 
             hz, selF.size + selI.size, onClose = { clear() },
             onAll = { selF = folders.toSet(); selI = files.map { it.msgId }.toSet() },
             actions = listOf(
-                SelAction(Ic.Share, tr("Compartilhar", "Share")) {
+                SelAction(Ic.Share, tr(R.string.share)) {
                     shareMany(ctx.applicationContext, vault, all.filter { x -> x.msgId in selI || selF.any { x.folder == it || x.folder.startsWith("$it/") } })
                 },
-                SelAction(Ic.HeartOutline, tr("Favorito", "Favorite")) {
+                SelAction(Ic.HeartOutline, tr(R.string.favorite)) {
                     val l = chosen()
                     vault.setFileFavMany(l, !l.all { it.fileFav })
                     selF.forEach { vault.setFolderFav(it, true) }
                     clear()
                 },
-                SelAction(Ic.Lock, tr("Tirar do Cofre", "Remove"), onClick = takeOut),
-                SelAction(Ic.DeleteO, tr("Excluir", "Delete"), danger = true) { deleting = true },
+                SelAction(Ic.Lock, tr(R.string.remove), onClick = takeOut),
+                SelAction(Ic.DeleteO, tr(R.string.delete), danger = true) { deleting = true },
             ),
         )
     }
     }
     viewer?.let { (l, i) -> CompositionLocalProvider(LocalCanTag provides false) { MediaViewer(l, i, vault) { viewer = null } } }
     sheet?.let { ItemSheet(it, vault) { sheet = null } }
-    if (deleting) ConfirmDeleteDialog("${selF.size + selI.size} item(ns) do Cofre", permanent = true, onConfirm = {
+    if (deleting) ConfirmDeleteDialog(tr(R.string.x_item_s_from_the_vault, selF.size + selI.size), permanent = true, onConfirm = {
         val l = files.filter { it.msgId in selI }
         val fs = selF.toList()
         deleting = false
@@ -145,7 +144,7 @@ fun CofreScreen(vault: Vault, prefs: Prefs, hz: HazeState, onClose: () -> Unit) 
             try {
                 if (l.isNotEmpty()) vault.deleteForever(l)
                 for (f in fs) vault.deleteFolder(f)
-            } catch (e: Exception) { Toast.makeText(ctx, e.message ?: "Erro ao excluir", Toast.LENGTH_LONG).show() }
+            } catch (e: Exception) { Toast.makeText(ctx, e.message ?: tr(R.string.error_deleting), Toast.LENGTH_LONG).show() }
         }
     }, onDismiss = { deleting = false })
 }
@@ -181,9 +180,9 @@ fun ViewMenu(view: FileView) {
         TextButton(onClick = { open = true }) { Text(if (view.grid) "▦" else "☰", fontSize = 20.sp) }
         GlassMenu(open, { open = false }) {
             fun mark(on: Boolean, t: String) = (if (on) "✓ " else "") + t
-            DropdownMenuItem(text = { Text(mark(!view.grid && view.compact, "Compacto")) }, onClick = { view.grid = false; view.compact = true; open = false })
-            DropdownMenuItem(text = { Text(mark(!view.grid && !view.compact, "Detalhado")) }, onClick = { view.grid = false; view.compact = false; open = false })
-            DropdownMenuItem(text = { Text(mark(view.grid, "Grade em colunas")) }, onClick = { view.grid = true; open = false })
+            DropdownMenuItem(text = { Text(mark(!view.grid && view.compact, tr(R.string.compact))) }, onClick = { view.grid = false; view.compact = true; open = false })
+            DropdownMenuItem(text = { Text(mark(!view.grid && !view.compact, tr(R.string.detailed))) }, onClick = { view.grid = false; view.compact = false; open = false })
+            DropdownMenuItem(text = { Text(mark(view.grid, tr(R.string.column_grid))) }, onClick = { view.grid = true; open = false })
         }
     }
 }

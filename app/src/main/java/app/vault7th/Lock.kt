@@ -9,7 +9,6 @@ import androidx.activity.compose.BackHandler
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -59,7 +58,7 @@ fun authenticate(act: FragmentActivity, title: String, onResult: (Boolean) -> Un
     })
     val info = BiometricPrompt.PromptInfo.Builder()
         .setTitle(title)
-        .setSubtitle("Digital, rosto, padrão, PIN ou senha do aparelho")
+        .setSubtitle(tr(R.string.device_fingerprint_face_pattern_pin_or))
         .setAllowedAuthenticators(AUTH)
         .build()
     prompt.authenticate(info)
@@ -75,7 +74,7 @@ fun LockOverlay(lock: AppLock, prefs: Prefs) {
         val a = act ?: return
         if (asking) return
         asking = true
-        authenticate(a, "Desbloquear Heaven Cloud") { ok -> asking = false; if (ok) lock.locked = false }
+        authenticate(a, tr(R.string.unlock_heaven_cloud)) { ok -> asking = false; if (ok) lock.locked = false }
     }
     LaunchedEffect(lock.locked) {
         if (!lock.locked) return@LaunchedEffect
@@ -97,9 +96,9 @@ fun LockOverlay(lock: AppLock, prefs: Prefs) {
         Icon(Ic.Lock, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(44.dp))
         Spacer(Modifier.height(16.dp))
         Text("Heaven Cloud", fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-        Text("Bloqueado", fontSize = 14.sp, color = Color.White.copy(alpha = 0.6f))
+        Text(tr(R.string.locked), fontSize = 14.sp, color = Color.White.copy(alpha = 0.6f))
         Spacer(Modifier.height(28.dp))
-        OutlinedButton(onClick = { ask() }) { Text("Desbloquear") }
+        OutlinedButton(onClick = { ask() }) { Text(tr(R.string.unlock)) }
     }
 }
 
@@ -111,20 +110,21 @@ fun SecurityPage(app: VaultApp) {
     var on by remember { mutableStateOf(app.prefs.lockEnabled) }
     var delaySec by remember { mutableIntStateOf(app.prefs.lockDelay) }
     var secure by remember { mutableStateOf(app.prefs.secureScreen) }
-    Column(Modifier.verticalScroll(rememberScrollState())) {
-        SettingsLabel("Bloqueio")
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = LocalPagePad.current)) {
+        PageHeader()
+        SettingsLabel(tr(R.string.lock))
         SettingsCard {
-        SettingsSwitchRow("Bloquear o app", "Pede digital, rosto, padrão, PIN ou senha do aparelho ao abrir", on) { want ->
+        SettingsSwitchRow(tr(R.string.lock_the_app), tr(R.string.asks_for_the_device_fingerprint_face), on) { want ->
             val a = act
             if (a == null) return@SettingsSwitchRow
             if (want) {
                 if (!canAuthenticate(ctx)) {
-                    Toast.makeText(ctx, "Cadastre uma digital ou defina padrão/PIN/senha nas configurações do Android primeiro.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(ctx, tr(R.string.add_a_fingerprint_or_set_a), Toast.LENGTH_LONG).show()
                 } else {
-                    authenticate(a, "Confirme para ativar o bloqueio") { ok -> if (ok) { on = true; app.prefs.lockEnabled = true } }
+                    authenticate(a, tr(R.string.confirm_to_turn_the_lock_on)) { ok -> if (ok) { on = true; app.prefs.lockEnabled = true } }
                 }
             } else {
-                authenticate(a, "Confirme para desativar o bloqueio") { ok ->
+                authenticate(a, tr(R.string.confirm_to_turn_the_lock_off)) { ok ->
                     if (ok) { on = false; app.prefs.lockEnabled = false; app.lock.locked = false }
                 }
             }
@@ -132,15 +132,15 @@ fun SecurityPage(app: VaultApp) {
         if (on) {
             SettingsDivider()
             Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                Text("Pedir de novo depois de", fontSize = 17.sp)
+                Text(tr(R.string.ask_again_after), fontSize = 17.sp)
                 Spacer(Modifier.height(10.dp))
-                SettingsSegmented(listOf(0 to "Sempre", 60 to "1 minuto", 300 to "5 minutos"), delaySec) { delaySec = it; app.prefs.lockDelay = it }
+                SettingsSegmented(listOf(0 to tr(R.string.always), 60 to tr(R.string.s_1_minute), 300 to tr(R.string.s_5_minutes)), delaySec) { delaySec = it; app.prefs.lockDelay = it }
             }
         }
         }
-        SettingsLabel("Privacidade")
+        SettingsLabel(tr(R.string.privacy))
         SettingsCard {
-        SettingsSwitchRow("Ocultar no multitarefa", "Esconde o conteúdo na lista de apps recentes e bloqueia capturas de tela", secure) { v ->
+        SettingsSwitchRow(tr(R.string.hide_in_recent_apps), tr(R.string.hides_content_in_the_recent_apps), secure) { v ->
             secure = v
             app.prefs.secureScreen = v
             act?.window?.let { w ->
@@ -149,10 +149,5 @@ fun SecurityPage(app: VaultApp) {
             }
         }
         }
-        Spacer(Modifier.height(12.dp))
-        Text(
-            "O desbloqueio usa a segurança do próprio Android. Quem tem a digital, o rosto, o padrão ou o PIN do aparelho cadastrado abre o app.",
-            fontSize = 12.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp),
-        )
     }
 }

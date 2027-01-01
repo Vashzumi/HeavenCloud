@@ -293,7 +293,7 @@ class Vault(private val app: Application, private val td: TdService, private val
                 val id = ensureHvFolder(normalizeFolder(path))
                 val rec = hvIndex[id] ?: return@runCatching
                 saveHvFolder(rec.copy(fav = fav))
-            }.onFailure { toast(it.message ?: "Não foi possível favoritar a pasta") }
+            }.onFailure { toast(it.message ?: tr(R.string.couldn_t_add_the_folder_to)) }
             refreshCovers()
         }
     }
@@ -322,7 +322,7 @@ class Vault(private val app: Application, private val td: TdService, private val
                 val id = ensureHvFolder(normalizeFolder(path))
                 val rec = hvIndex[id] ?: return@runCatching
                 saveHvFolder(rec.copy(cover = file))
-            }.onFailure { toast(it.message ?: "Não foi possível salvar a miniatura") }
+            }.onFailure { toast(it.message ?: tr(R.string.couldn_t_save_the_thumbnail)) }
             refreshCovers()
         }
     }
@@ -433,7 +433,7 @@ class Vault(private val app: Application, private val td: TdService, private val
                 } else if (batch.isNotEmpty()) {
                     delay(300)
                     val ok = (transferTotals.value.upDone - doneBefore).coerceAtLeast(0)
-                    val failed = l.count { it.id in batch && it.state == TState.Failed && it.error != "Cancelado" }
+                    val failed = l.count { it.id in batch && it.state == TState.Failed && it.error != tr(R.string.canceled) }
                     val first = l.firstOrNull { it.id in batch && it.state == TState.Done }?.name.orEmpty()
                     batch.clear()
                     UploadNotify.finished(app, ok, failed, first)
@@ -496,7 +496,7 @@ class Vault(private val app: Application, private val td: TdService, private val
                 scope.launch { trimDownloads() }
                 loadAll()
             } catch (e: Throwable) {
-                error.value = e.message ?: "Erro ao abrir o cofre"
+                error.value = e.message ?: tr(R.string.error_opening_the_vault)
                 started = false
             }
         }
@@ -563,7 +563,10 @@ class Vault(private val app: Application, private val td: TdService, private val
                 loadFraction.value = if (estimate > 0) (acc.size.toFloat() / estimate).coerceIn(0.02f, 0.97f) else null
                 // Só publica resultados parciais na primeira carga (lista vazia). Ao atualizar, mantém a lista atual
                 // até terminar, senão itens somem/aparecem e as contagens da Galeria oscilam.
-                if (firstLoad && (lastPub == 0 || acc.size - lastPub >= 1500)) { itemsAll.value = resolveAll(acc); lastPub = acc.size }
+                // O Telegram costuma devolver só 1 mensagem no primeiro pedido (a última enviada): publicar já mostrava
+                // uma foto solta no topo. A primeira publicação espera um bloco de 200.
+                val due = if (lastPub == 0) acc.size >= 200 else acc.size - lastPub >= 1500
+                if (firstLoad && due) { itemsAll.value = resolveAll(acc); lastPub = acc.size }
             }
             hvIndex = HvFolderIndex(hvRecs)
             itemsAll.value = resolveAll(acc)
@@ -601,12 +604,46 @@ class Vault(private val app: Application, private val td: TdService, private val
                 val cur = itemsAll.value.firstOrNull { it.msgId == u.messageId }
                 if (cur != null && cur.partGid.isEmpty() && (cur.thumbFileId == 0 || cur.thumbFileId == cur.fileId)) refreshThumbLater(u.messageId, 300L)
             }
-            is TdApi.UpdateMessageSendFailed -> finishSend(u.oldMessageId, u.error?.message ?: "Falha no envio")
+            is TdApi.UpdateMessageSendFailed -> finishSend(u.oldMessageId, u.error?.message ?: tr(R.string.upload_failed))
             else -> Unit
         }
     }
 
+    // ---------- backup automático em espera do Wi-Fi ----------
+
+    private val autoIds: MutableSet<Long> = ConcurrentHashMap.newKeySet()
+    private val autoPendingFile by lazy { File(app.filesDir, "auto_pending.txt") }
+    /** Mensagens do backup automático ainda subindo (id → chave do arquivo). Fica em disco: o TDLib retoma sozinho ao reabrir. */
+    private val autoPending: MutableMap<Long, String> by lazy {
+        val m = ConcurrentHashMap<Long, String>()
+        runCatching { autoPendingFile.forEachLine { l -> l.substringBefore('\t').toLongOrNull()?.let { m[it] = l.substringAfter('\t') } } }
+        m
+    }
+
+    @Synchronized private fun saveAutoPending() {
+        runCatching { autoPendingFile.writeText(autoPending.entries.joinToString("") { "${it.key}\t${it.value}\n" }) }
+    }
+
+    /** Tira da fila só o que é backup automático. Devolve as chaves que precisam ser enviadas de novo depois. */
+    suspend fun holdAutoUploads(): Set<String> {
+        val ids = transfers.value.filter { it.id in autoIds && (it.state == TState.Active || it.state == TState.Preparing) }.map { it.id }.toHashSet()
+        for (id in ids) upJobs.remove(id)?.cancel()
+        msgToTransfer.entries.filter { it.value.first in ids }.forEach { msgToTransfer.remove(it.key)?.let { p -> cleanup(p.second) } }
+        transfers.update { l -> l.filter { it.id !in ids } }
+        autoIds.removeAll(ids)
+        val waiting = HashMap(autoPending)
+        if (waiting.isEmpty()) return emptySet()
+        val ok = runCatching {
+            td.call(TdApi.DeleteMessages().apply { chatId = this@Vault.chatId; messageIds = waiting.keys.toLongArray(); revoke = true })
+        }.isSuccess
+        if (!ok) return emptySet()
+        waiting.keys.forEach { autoPending.remove(it) }
+        saveAutoPending()
+        return waiting.values.toSet()
+    }
+
     private fun finishSend(oldId: Long, err: String?) {
+        if (autoPending.remove(oldId) != null) saveAutoPending()
         partWait.remove(oldId)?.let { it.complete(err); return }
         val tr = synchronized(msgToTransfer) {
             msgToTransfer.remove(oldId).also { if (it == null) earlyDone[oldId] = err ?: "" }
@@ -753,7 +790,7 @@ class Vault(private val app: Application, private val td: TdService, private val
         for (t in active) { dlQueued.remove(t.id); dlJobs.remove(t.id)?.cancel() }
         val ids = active.map { it.id }.toHashSet()
         // Uma só atualização da lista (antes era uma por download: travava com muitos itens).
-        transfers.update { l -> l.map { if (it.id in ids) it.copy(state = TState.Failed, error = "Cancelado") else it } }
+        transfers.update { l -> l.map { if (it.id in ids) it.copy(state = TState.Failed, error = tr(R.string.canceled)) else it } }
     }
 
     /** Cancela todos os envios em andamento ou na fila (os que já estão subindo são apagados das Mensagens salvas). */
@@ -762,9 +799,12 @@ class Vault(private val app: Application, private val td: TdService, private val
         if (active.isEmpty()) return
         val ids = active.map { it.id }.toHashSet()
         for (id in ids) upJobs.remove(id)?.cancel()
-        transfers.update { l -> l.map { if (it.id in ids) it.copy(state = TState.Failed, error = "Cancelado") else it } }
+        transfers.update { l -> l.map { if (it.id in ids) it.copy(state = TState.Failed, error = tr(R.string.canceled)) else it } }
         val pending = msgToTransfer.entries.filter { it.value.first in ids }
         pending.forEach { msgToTransfer.remove(it.key)?.let { p -> cleanup(p.second) } }
+        // Cancelado pela pessoa: não volta a ser enviado quando o Wi-Fi mudar.
+        pending.forEach { autoPending.remove(it.key) }
+        saveAutoPending()
         if (pending.isNotEmpty()) scope.launch {
             runCatching {
                 td.call(TdApi.DeleteMessages().apply { chatId = this@Vault.chatId; messageIds = pending.map { it.key }.toLongArray(); revoke = true })
@@ -793,7 +833,7 @@ class Vault(private val app: Application, private val td: TdService, private val
 
     // ---------- envio ----------
 
-    fun upload(uris: List<Uri>, folder: String, asFile: Boolean = false, origin: String? = null, onHandedOff: ((Uri) -> Unit)? = null) {
+    fun upload(uris: List<Uri>, folder: String, asFile: Boolean = false, origin: String? = null, onHandedOff: ((Uri) -> Unit)? = null, autoKeys: Map<Uri, String>? = null) {
         val dir = normalizeFolder(folder)
         val metas = uris.map { queryMeta(it) }
         // Uma só atualização da lista para todos os arquivos (uma por arquivo travava o app em envios grandes).
@@ -818,7 +858,7 @@ class Vault(private val app: Application, private val td: TdService, private val
                         while (got > 0) { upSem.release(); got-- }
                     }
                     // Maior que o limite do Telegram (2 GB) e enviado pela aba Arquivos: divide em partes.
-                    if (asFile && size > PART_SIZE) uploadSplit(uri, name, size, dir, tid) else uploadOne(uri, name, dir, tid, asFile, org, onHandedOff)
+                    if (asFile && size > PART_SIZE) uploadSplit(uri, name, size, dir, tid) else uploadOne(uri, name, dir, tid, asFile, org, onHandedOff, autoKeys?.get(uri))
                     // A vaga só é liberada quando o arquivo termina de subir, não quando entra na fila do Telegram.
                     transfers.first { l -> l.firstOrNull { it.id == tid }?.let { it.state == TState.Done || it.state == TState.Failed } ?: true }
                 } finally {
@@ -826,6 +866,7 @@ class Vault(private val app: Application, private val td: TdService, private val
                 }
             }
             upJobs[tid] = job
+            if (autoKeys != null) autoIds.add(tid)
             job.invokeOnCompletion { upJobs.remove(tid) }
         }
     }
@@ -1059,16 +1100,21 @@ class Vault(private val app: Application, private val td: TdService, private val
                 if (android.media.ExifInterface(ins).getLatLong(ll)) fmt(ll[0].toDouble(), ll[1].toDouble())?.let { return it }
             }
         }
-        runCatching {
+        // Vídeos: tenta a cópia e, se ela veio sem GPS, o arquivo original.
+        fun videoGeo(open: (android.media.MediaMetadataRetriever) -> Unit): String? = runCatching {
             val r = android.media.MediaMetadataRetriever()
             try {
-                r.setDataSource(copy.absolutePath)
-                val loc = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_LOCATION)
-                if (loc != null) {
-                    val m = Regex("([+-]\\d+(?:\\.\\d+)?)([+-]\\d+(?:\\.\\d+)?)").find(loc)
-                    if (m != null) fmt(m.groupValues[1].toDouble(), m.groupValues[2].toDouble())?.let { return it }
-                }
+                open(r)
+                r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_LOCATION)
+                    ?.let { Regex("([+-]\\d+(?:\\.\\d+)?)([+-]\\d+(?:\\.\\d+)?)").find(it) }
+                    ?.let { fmt(it.groupValues[1].toDouble(), it.groupValues[2].toDouble()) }
             } finally { runCatching { r.release() } }
+        }.getOrNull()
+        videoGeo { it.setDataSource(copy.absolutePath) }?.let { return it }
+        runCatching {
+            app.contentResolver.openFileDescriptor(android.provider.MediaStore.setRequireOriginal(uri), "r")?.use { fd ->
+                videoGeo { it.setDataSource(fd.fileDescriptor) }?.let { return it }
+            }
         }
         return null
     }
@@ -1146,7 +1192,7 @@ class Vault(private val app: Application, private val td: TdService, private val
             withContext(kotlinx.coroutines.NonCancellable) { rollbackParts(hvGid) }
             throw e
         } catch (e: Throwable) {
-            setTransfer(tid) { copy(state = TState.Failed, error = e.message ?: "Erro") }
+            setTransfer(tid) { copy(state = TState.Failed, error = e.message ?: tr(R.string.error)) }
             withContext(kotlinx.coroutines.NonCancellable) { rollbackParts(hvGid) }
         } finally {
             partInfo.remove(tid)
@@ -1169,8 +1215,9 @@ class Vault(private val app: Application, private val td: TdService, private val
         }
     }
 
-    private suspend fun uploadOne(uri: Uri, name: String, folder: String, tid: Long, asFile: Boolean, origin: String = "", onHandedOff: ((Uri) -> Unit)? = null) {
+    private suspend fun uploadOne(uri: Uri, name: String, folder: String, tid: Long, asFile: Boolean, origin: String = "", onHandedOff: ((Uri) -> Unit)? = null, autoKey: String? = null) {
         var tmp: File? = null
+        var preId = 0
         try {
             val dir = File(app.cacheDir, "up/${System.nanoTime()}").apply { mkdirs() }
             val file = File(dir, name)
@@ -1187,6 +1234,7 @@ class Vault(private val app: Application, private val td: TdService, private val
             val keepAsFile = isGif || name.endsWith(".webp", true)
             val preUpload: TdApi.InputFile? = if (prefs.speedUpload && !keepAsFile) runCatching {
                 val f = td.call(TdApi.PreliminaryUploadFile(TdApi.InputFileLocal().apply { path = file.absolutePath }, TdApi.FileTypeDocument(), 32))
+                preId = f.id
                 TdApi.InputFileId(f.id)
             }.getOrNull() else null
             // Foto ou vídeo enviado pela Galeria/sincronização: guarda a data em que foi feito. Tudo o que é enviado pela
@@ -1219,6 +1267,8 @@ class Vault(private val app: Application, private val td: TdService, private val
             }
             val msg = td.call(send)
             // A partir daqui o TDLib guarda a mensagem e retoma o envio sozinho, mesmo que o app seja encerrado.
+            if (autoKey != null) { autoPending[msg.id] = autoKey; saveAutoPending() }
+            preId = 0
             onHandedOff?.invoke(uri)
             val c = msg.content
             if (c is TdApi.MessageDocument) fileToTransfer[c.document.document.id] = tid
@@ -1227,8 +1277,12 @@ class Vault(private val app: Application, private val td: TdService, private val
             early?.let { e -> finishSend(msg.id, e.ifEmpty { null }) }
         } catch (e: Throwable) {
             tmp?.let { cleanup(it) }
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            setTransfer(tid) { copy(state = TState.Failed, error = e.message ?: "Erro") }
+            if (e is kotlinx.coroutines.CancellationException) {
+                // Envio cancelado: para também o pré-envio, senão ele continua gastando dados.
+                if (preId != 0) withContext(kotlinx.coroutines.NonCancellable) { runCatching { td.call(TdApi.CancelPreliminaryUploadFile(preId)) } }
+                throw e
+            }
+            setTransfer(tid) { copy(state = TState.Failed, error = e.message ?: tr(R.string.error)) }
         } finally {
             runCatching { app.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         }
@@ -1492,7 +1546,7 @@ class Vault(private val app: Application, private val td: TdService, private val
     suspend fun fullFile(item: VaultItem): File {
         val out = viewSem.withPermit {
             val f = downloadWhole(item.fileId, 8)
-            if (!f.local.isDownloadingCompleted || f.local.path.isNullOrEmpty()) throw IllegalStateException("Download incompleto")
+            if (!f.local.isDownloadingCompleted || f.local.path.isNullOrEmpty()) throw IllegalStateException(tr(R.string.incomplete_download))
             File(f.local.path)
         }
         if (!item.isVideo && item.thumbFileId == item.fileId) {
@@ -1539,11 +1593,23 @@ class Vault(private val app: Application, private val td: TdService, private val
         }
     }
 
+    /** Transmissão: o arquivo conta como aberto pelo usuário (a limpeza de miniaturas não o apaga). */
+    fun startStream(fileId: Int) { touchedFiles.add(fileId) }
+
+    /** O usuário abriu/baixou este arquivo, ou há um download inteiro esperando por ele. */
+    fun fileInUse(fileId: Int): Boolean = fileId in touchedFiles || wholeUsers.containsKey(fileId)
+
+    /** Player fechado: interrompe o download se mais ninguém estiver esperando o arquivo. */
+    fun endStream(fileId: Int) {
+        if (wholeUsers.containsKey(fileId)) return
+        housekeeping.launch { runCatching { td.call(TdApi.CancelDownloadFile(fileId, false)) } }
+    }
+
     private suspend fun downloadOne(fileId: Int, tid: Long, prio: Int): File {
         fileToTransfer[fileId] = tid
         try {
             val f = downloadWhole(fileId, prio)
-            if (!f.local.isDownloadingCompleted || f.local.path.isNullOrEmpty()) throw IllegalStateException("Download incompleto")
+            if (!f.local.isDownloadingCompleted || f.local.path.isNullOrEmpty()) throw IllegalStateException(tr(R.string.incomplete_download))
             return File(f.local.path)
         } finally {
             fileToTransfer.remove(fileId)
@@ -1554,7 +1620,7 @@ class Vault(private val app: Application, private val td: TdService, private val
     private fun checkParts(item: VaultItem) {
         val idxs = item.parts.map { it.idx }
         val miss = (0..(idxs.maxOrNull() ?: 0)).firstOrNull { it !in idxs }
-        if (miss != null) throw IllegalStateException("Falta a parte ${miss + 1} deste arquivo (atualize a lista e tente de novo)")
+        if (miss != null) throw IllegalStateException(tr(R.string.part_x_of_this_file_is, miss + 1))
     }
 
     /** Baixa todas as partes e monta o arquivo inteiro no cache (para "Abrir"). */
@@ -1573,7 +1639,7 @@ class Vault(private val app: Application, private val td: TdService, private val
                     runCatching { td.call(TdApi.DeleteFile().apply { fileId = p.fileId }) }
                 }
             }
-            if (!tmp.renameTo(dest)) throw IllegalStateException("Não foi possível montar o arquivo")
+            if (!tmp.renameTo(dest)) throw IllegalStateException(tr(R.string.couldn_t_assemble_the_file))
             dest
         } finally {
             partInfo.remove(tid)
@@ -1589,7 +1655,7 @@ class Vault(private val app: Application, private val td: TdService, private val
             setTransfer(tid) { copy(progress = 1f, state = TState.Done) }
             return f
         } catch (e: Throwable) {
-            setTransfer(tid) { copy(state = TState.Failed, error = e.message ?: "Erro") }
+            setTransfer(tid) { copy(state = TState.Failed, error = e.message ?: tr(R.string.error)) }
             throw e
         }
     }
@@ -1617,9 +1683,9 @@ class Vault(private val app: Application, private val td: TdService, private val
                 DownloadNotify.finished(app, n, list.size, list[0].name)
                 toast(
                     when {
-                        n == list.size && n == 1 -> "Salvo em ${downloadDir(list[0])}"
-                        n == list.size -> "$n arquivos salvos em Download/HeavenCloud"
-                        else -> "$n salvo(s), ${list.size - n} não terminaram — veja o Gestor de downloads"
+                        n == list.size && n == 1 -> tr(R.string.saved_to_x, downloadDir(list[0]))
+                        n == list.size -> tr(R.string.x_files_saved_to_download_heavencloud, n)
+                        else -> tr(R.string.x_saved_x_didn_t_finish_2, n, list.size - n)
                     }
                 )
             }
@@ -1646,7 +1712,7 @@ class Vault(private val app: Application, private val td: TdService, private val
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (e: Throwable) {
-                        setTransfer(tid) { copy(state = TState.Failed, error = e.message ?: "Erro") }
+                        setTransfer(tid) { copy(state = TState.Failed, error = e.message ?: tr(R.string.error)) }
                     } finally {
                         dlRelease(w)
                         dlJobs.remove(tid)
@@ -1675,7 +1741,7 @@ class Vault(private val app: Application, private val td: TdService, private val
             put(MediaStore.Downloads.RELATIVE_PATH, dir)
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
-        val uri = r.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: throw IllegalStateException("Não foi possível criar o arquivo")
+        val uri = r.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: throw IllegalStateException(tr(R.string.couldn_t_create_the_file))
         val savedUri = uri.toString()
         setTransfer(tid) { copy(uri = savedUri) }
         try {
@@ -1812,12 +1878,12 @@ class Vault(private val app: Application, private val td: TdService, private val
             for (x in list) runCatching {
                 editItem(x, { it.copy(extra = if (on) it.extra + ("sec" to "1") else it.extra - "sec", trashedAt = if (on) it.trashedAt else 0L) }) { it.copy(secret = on, trashedAt = if (on) it.trashedAt else 0L) }
             }.onFailure { failed++ }
-            if (failed > 0) toast("Falha em $failed item(ns) ao atualizar o Cofre")
+            if (failed > 0) toast(tr(R.string.failed_to_update_the_vault_for, failed))
         }
     }
 
     suspend fun createFolder(path: String) {
-        if (inSecret(normalizeFolder(path))) { toast("Não é possível usar esse nome"); return }
+        if (inSecret(normalizeFolder(path))) { toast(tr(R.string.this_name_can_t_be_used)); return }
         ensureHvFolder(normalizeFolder(path))
         registryFolders.value = hvIndex.allPaths()
     }
@@ -1836,7 +1902,7 @@ class Vault(private val app: Application, private val td: TdService, private val
 
     /** Copia para outra pasta: novo envio do mesmo arquivo (pelo id remoto, sem reenviar os bytes) com legenda hv1 nova. */
     suspend fun copyTo(item: VaultItem, to: String) {
-        if (item.parts.isNotEmpty()) throw IllegalStateException("Arquivo em pedaços não pode ser copiado")
+        if (item.parts.isNotEmpty()) throw IllegalStateException(tr(R.string.files_stored_in_parts_can_t))
         val dirId = ensureHvFolder(normalizeFolder(to))
         val old = HvCaption.parse(item.caption)
         val cap = (old?.copy(file = Hv.newId(), dir = dirId, asFile = item.parts.isNotEmpty() || dirId.isEmpty() || old.asFile, trashedAt = 0L)
@@ -1852,11 +1918,6 @@ class Vault(private val app: Application, private val td: TdService, private val
             }
         })
         reload()
-    }
-
-    /** Favorito da aba Arquivos (não mexe no favorito da Galeria). */
-    suspend fun setFileFav(item: VaultItem, fav: Boolean) {
-        editItem(item, { it.copy(extra = if (fav) it.extra + ("ff" to "1") else it.extra - "ff") }) { it.copy(fileFav = fav) }
     }
 
     /**
@@ -1880,7 +1941,7 @@ class Vault(private val app: Application, private val td: TdService, private val
                     itemsAll.update { l -> l.map { if (it.msgId == x.msgId) it.copy(fileFav = !fav) else it } }
                 }
             }
-            if (failed > 0) toast("Não foi possível atualizar o favorito de $failed item(ns)")
+            if (failed > 0) toast(tr(R.string.couldn_t_update_favorite_for_x, failed))
         }
     }
 
@@ -1898,9 +1959,13 @@ class Vault(private val app: Application, private val td: TdService, private val
     fun setOrigin(list: List<VaultItem>, origin: String) {
         val o = origin.replace(Regex("[\\r\\n]+"), " ").trim().take(80)
         if (list.isEmpty() || o.isEmpty()) return
+        // Quem já está nesse álbum (mesma origem, marcada como álbum) não é regravado.
+        val todo = list.filter { !(it.origin == o && it.manualAlbum) }
+        val skipped = list.size - todo.size
+        if (todo.isEmpty()) { toast(tr(R.string.album_all_already_in)); return }
         scope.launch {
             var failed = 0
-            for (x in list) {
+            for (x in todo) {
                 try {
                     editItem(x, { it.copy(origin = o, extra = it.extra - "bk" + ("al" to "1")) }) { it.copy(origin = o, manualAlbum = true, backupOrigin = false) }
                 } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1909,7 +1974,13 @@ class Vault(private val app: Application, private val td: TdService, private val
                     failed++
                 }
             }
-            toast(if (failed == 0) "Álbum atualizado: ${list.size} ${if (list.size == 1) "item" else "itens"}" else "Não foi possível atualizar $failed de ${list.size} itens")
+            toast(
+                if (failed == 0) {
+                    val moved = todo.size
+                    val unit = if (moved == 1) tr(R.string.item) else tr(R.string.items)
+                    if (skipped == 0) tr(R.string.album_updated_x_x, moved, unit) else tr(R.string.album_updated_x_x_skipped, moved, unit, skipped)
+                } else tr(R.string.couldn_t_update_x_of_x, failed, todo.size),
+            )
         }
     }
 
@@ -1998,7 +2069,7 @@ class Vault(private val app: Application, private val td: TdService, private val
                     itemsAll.update { l -> l.map { if (it.msgId == x.msgId) it.copy(trashedAt = old) else it } }
                 }
             }
-            if (failed > 0) toast("Não foi possível atualizar a Lixeira em $failed item(ns)")
+            if (failed > 0) toast(tr(R.string.couldn_t_update_the_trash_for, failed))
         }
     }
 
@@ -2019,21 +2090,14 @@ class Vault(private val app: Application, private val td: TdService, private val
 
     // ---------- armazenamento local ----------
 
-    suspend fun cacheBytes(): Long = withContext(Dispatchers.IO) {
-        File(app.filesDir, "tdfiles").walkTopDown().filter { it.isFile }.sumOf { it.length() } +
-            File(app.cacheDir, "up").walkTopDown().filter { it.isFile }.sumOf { it.length() } +
-            File(app.cacheDir, "joined").walkTopDown().filter { it.isFile }.sumOf { it.length() } +
-            thumbDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
-    }
-
     /** Quanto cada tipo de cache local ocupa (para a página de armazenamento). */
     suspend fun cacheBreakdown(): List<Pair<String, Long>> = withContext(Dispatchers.IO) {
         fun sz(f: File) = f.walkTopDown().filter { it.isFile }.sumOf { it.length() }
         listOf(
-            "Miniaturas" to sz(thumbDir),
-            "Baixados do cofre" to sz(File(app.filesDir, "tdfiles")),
-            "Arquivos remontados" to sz(File(app.cacheDir, "joined")),
-            "Envios em andamento" to sz(File(app.cacheDir, "up")),
+            tr(R.string.thumbnails) to sz(thumbDir),
+            tr(R.string.downloaded_from_vault) to sz(File(app.filesDir, "tdfiles")),
+            tr(R.string.reassembled_files) to sz(File(app.cacheDir, "joined")),
+            tr(R.string.uploads_in_progress) to sz(File(app.cacheDir, "up")),
         )
     }
 
@@ -2053,10 +2117,6 @@ class Vault(private val app: Application, private val td: TdService, private val
             returnDeletedFileStatistics = false
             chatLimit = 0
         })
-    }
-
-    companion object {
-        const val TITLE = "Heaven Cloud"
     }
 }
 

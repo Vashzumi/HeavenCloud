@@ -34,16 +34,16 @@ private class OnbPage(val icon: ImageVector, val kicker: String, val title: Stri
 fun OnboardingScreen(onFinish: () -> Unit) {
     val pages = listOf(
         OnbPage(
-            Ic.Cloud, tr("1 de 3", "1 of 3"), tr("Sua nuvem no Telegram", "Your cloud on Telegram"),
-            tr("Fotos, vídeos e arquivos ficam guardados nas suas Mensagens Salvas. O espaço não tem limite e você não paga nada por isso.", "Photos, videos and files are kept in your Saved Messages. There is no storage limit and you pay nothing for it."),
+            Ic.Cloud, tr(R.string.s_1_of_3), tr(R.string.your_cloud_on_telegram),
+            tr(R.string.photos_videos_and_files_are_kept),
         ),
         OnbPage(
-            Ic.Lock, tr("2 de 3", "2 of 3"), tr("Nada fica com a gente", "We keep nothing"),
-            tr("O Heaven Cloud não tem armazenamento nem servidor próprio. Tudo continua nos servidores do Telegram, dentro da sua conta.", "Heaven Cloud has no storage or server of its own. Everything stays on Telegram's servers, inside your account."),
+            Ic.Lock, tr(R.string.s_2_of_3), tr(R.string.we_keep_nothing),
+            tr(R.string.heaven_cloud_has_no_storage_or),
         ),
         OnbPage(
-            Ic.Phone, tr("3 de 3", "3 of 3"), tr("Hora de entrar", "Time to sign in"),
-            tr("Faça login com o número do seu Telegram e a senha da verificação em duas etapas, se você tiver uma.", "Sign in with your Telegram number and your two-step verification password, if you have one."),
+            Ic.Phone, tr(R.string.s_3_of_3), tr(R.string.time_to_sign_in),
+            tr(R.string.sign_in_with_your_telegram_number),
         ),
     )
     val cs = MaterialTheme.colorScheme
@@ -89,7 +89,7 @@ fun OnboardingScreen(onFinish: () -> Unit) {
                 .clickable { if (last) onFinish() else scope.launch { pager.animateScrollToPage(pager.currentPage + 1) } },
             contentAlignment = Alignment.Center,
         ) {
-            Text(tr("Continuar", "Continue"), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = cs.onPrimary)
+            Text(tr(R.string.continue_label), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = cs.onPrimary)
         }
     }
 }

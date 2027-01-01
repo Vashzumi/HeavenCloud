@@ -109,7 +109,7 @@ private fun PdfViewerContent(item: VaultItem, vault: Vault, onClose: () -> Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
-            error = e.message ?: "Não foi possível baixar o PDF"
+            error = e.message ?: tr(R.string.couldn_t_download_the_pdf)
             null
         }
     }
@@ -119,7 +119,7 @@ private fun PdfViewerContent(item: VaultItem, vault: Vault, onClose: () -> Unit)
             try {
                 PdfDoc(f)
             } catch (e: Throwable) {
-                error = if (e is SecurityException) "Este PDF é protegido por senha." else "Não foi possível abrir este PDF."
+                error = if (e is SecurityException) tr(R.string.this_pdf_is_password_protected) else tr(R.string.couldn_t_open_this_pdf)
                 null
             }
         }
@@ -130,7 +130,7 @@ private fun PdfViewerContent(item: VaultItem, vault: Vault, onClose: () -> Unit)
     Box(Modifier.fillMaxSize().background(cs.background)) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose) { Icon(Ic.Back, "Voltar", tint = cs.onSurface) }
+                IconButton(onClick = onClose) { Icon(Ic.Back, tr(R.string.back), tint = cs.onSurface) }
                 Text(item.name, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 doc?.let { Text("${current + 1} / ${it.pageCount}", fontSize = 14.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 12.dp)) }
             }
@@ -143,7 +143,7 @@ private fun PdfViewerContent(item: VaultItem, vault: Vault, onClose: () -> Unit)
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         CircularProgressIndicator(Modifier.size(32.dp))
                         Spacer(Modifier.height(12.dp))
-                        Text("Baixando o PDF…", color = cs.onSurfaceVariant, fontSize = 14.sp)
+                        Text(tr(R.string.downloading_pdf), color = cs.onSurfaceVariant, fontSize = 14.sp)
                     }
                 }
                 else -> PdfPages(d) { current = it }
@@ -214,6 +214,6 @@ private fun PdfPage(doc: PdfDoc, index: Int, widthPx: Int) {
     val b = bmp
     val ratio = if (b != null) b.height.toFloat() / b.width.toFloat() else doc.ratio
     Box(Modifier.fillMaxWidth().aspectRatio(1f / ratio).background(androidx.compose.ui.graphics.Color.White)) {
-        if (b != null) Image(b.asImageBitmap(), "Página ${index + 1}", Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+        if (b != null) Image(b.asImageBitmap(), tr(R.string.page_x, index + 1), Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
     }
 }

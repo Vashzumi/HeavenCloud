@@ -2,6 +2,8 @@
 
 package app.vault7th
 
+import androidx.compose.runtime.derivedStateOf
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.MainScope
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.draw.drawBehind
@@ -18,16 +20,9 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -40,7 +35,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -60,7 +54,6 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import kotlinx.coroutines.delay
@@ -83,7 +76,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -98,8 +90,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
-import androidx.compose.material3.carousel.rememberCarouselState
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -112,7 +102,6 @@ import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.geometry.Offset
@@ -128,7 +117,6 @@ import androidx.media3.ui.PlayerView
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -140,6 +128,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -237,6 +226,34 @@ private class HeightCache {
     }
 }
 
+/** Posição da alça; [scrollable] = há o que rolar. */
+private data class ScrollMetrics(val total: Int, val frac: Float, val maxPos: Float, val scrollable: Boolean)
+
+private fun scrollMetrics(state: LazyGridState, smooth: Boolean, cache: HeightCache): ScrollMetrics {
+    val layout = state.layoutInfo
+    val total = layout.totalItemsCount
+    val vis = layout.visibleItemsInfo
+    if (smooth) {
+        // Itens da mesma linha dividem a altura da linha, assim a soma até o começo de qualquer linha é exata.
+        for ((_, line) in vis.groupBy { it.row }) {
+            val rowH = line.maxOf { it.size.height }.toFloat()
+            val part = rowH / line.size
+            for (x in line) cache.put(x.index, part)
+        }
+    }
+    val viewPx = (layout.viewportSize.height - layout.beforeContentPadding - layout.afterContentPadding).coerceAtLeast(1)
+    val maxPos = if (smooth) (cache.before(total) - viewPx).coerceAtLeast(1f)
+        else (total - vis.size.coerceAtLeast(1)).coerceAtLeast(1).toFloat()
+    val pos = if (smooth) cache.before(state.firstVisibleItemIndex) + state.firstVisibleItemScrollOffset
+        else state.firstVisibleItemIndex.toFloat()
+    val frac = when {
+        smooth && !state.canScrollBackward -> 0f
+        smooth && !state.canScrollForward -> 1f
+        else -> (pos / maxPos).coerceIn(0f, 1f)
+    }
+    return ScrollMetrics(total, frac, maxPos, state.canScrollForward || state.canScrollBackward)
+}
+
 /** Informação mostrada no balão ao arrastar a alça (mês/ano, quantidade de itens e uma capa). */
 class ScrubInfo(val title: String, val subtitle: String, val cover: VaultItem?)
 
@@ -260,33 +277,18 @@ private fun BoxScope.GridScrollbar(
     LaunchedEffect(scrolling, dragging) {
         if (scrolling || dragging) show = true else { delay(600); show = false }
     }
-    val alpha by animateFloatAsState(if (show) 1f else 0f, label = "sb")
-    val layout = state.layoutInfo
-    val total = layout.totalItemsCount
-    val vis = layout.visibleItemsInfo
-    val visCount = vis.size.coerceAtLeast(1)
+    val alphaState = animateFloatAsState(if (show) 1f else 0f, label = "sb")
+    // Lidos por derivedStateOf: a alça não é recomposta a cada quadro da rolagem nem do esmaecer.
+    val visible by remember(alphaState) { derivedStateOf { alphaState.value >= 0.01f } }
+    val opaque by remember(alphaState) { derivedStateOf { alphaState.value > 0.35f } }
     // smooth = lista de uma coluna (ou grade) com itens de alturas bem diferentes (Arquivos): usa a tabela de alturas medidas.
     val cache = remember(resetKey) { HeightCache() }
     val curCache by rememberUpdatedState(cache)
-    if (smooth) {
-        // Itens da mesma linha dividem a altura da linha, assim a soma até o começo de qualquer linha é exata.
-        for ((_, line) in vis.groupBy { it.row }) {
-            val rowH = line.maxOf { it.size.height }.toFloat()
-            val part = rowH / line.size
-            for (x in line) cache.put(x.index, part)
-        }
-    }
-    val viewPx = (layout.viewportSize.height - layout.beforeContentPadding - layout.afterContentPadding).coerceAtLeast(1)
-    val maxScroll = if (smooth) (cache.before(total) - viewPx).coerceAtLeast(1f) else 1f
-    val maxPos = if (smooth) maxScroll else (total - visCount).coerceAtLeast(1).toFloat()
+    val metrics by remember(state, smooth, cache) { derivedStateOf { scrollMetrics(state, smooth, cache) } }
+    val total = metrics.total
+    val maxPos = metrics.maxPos
     val maxIdx = if (smooth) 1 else maxPos.toInt().coerceAtLeast(1)
-    val pos = if (smooth) cache.before(state.firstVisibleItemIndex) + state.firstVisibleItemScrollOffset
-        else state.firstVisibleItemIndex.toFloat()
-    val frac = when {
-        smooth && !state.canScrollBackward -> 0f
-        smooth && !state.canScrollForward -> 1f
-        else -> (pos / maxPos).coerceIn(0f, 1f)
-    }
+    val frac = metrics.frac
     val handleH = 52.dp
     val thumbH = with(density) { handleH.roundToPx() }
     val range = (trackH - thumbH).coerceAtLeast(1)
@@ -295,15 +297,14 @@ private fun BoxScope.GridScrollbar(
     val curMax by rememberUpdatedState(maxPos)
     val curTotal by rememberUpdatedState(total)
     // Sem nada para rolar (lista curta, ou tudo cabendo na tela) não há alça, nem área de toque.
-    val scrollable = state.canScrollForward || state.canScrollBackward
-    if (total <= 1 || !scrollable || (alpha < 0.01f && !show)) return
+    if (total <= 1 || !metrics.scrollable || (!visible && !show)) return
 
     val shown = if (dragging) dragFrac else frac
     val y = (shown * range).toInt()
     // A caixa externa ocupa a área toda (sem capturar toques) para o balão poder ser largo.
     Box(
         Modifier.align(Alignment.TopEnd).padding(top = topPad, bottom = bottomPad).fillMaxSize()
-            .graphicsLayer { this.alpha = alpha }
+            .graphicsLayer { this.alpha = alphaState.value }
             .onSizeChanged { trackH = it.height },
     ) {
         if (dragging) {
@@ -334,7 +335,7 @@ private fun BoxScope.GridScrollbar(
         }
         // Área de toque: do tamanho da aba (48 dp) e só ativa com a alça visível, para não roubar o toque/segurar dos itens ao lado da borda.
         // Só toques que viram arrasto vertical aqui dentro são consumidos.
-        val touchable = alpha > 0.35f || dragging
+        val touchable = opaque || dragging
         Box(
             Modifier.align(Alignment.TopEnd).offset { IntOffset(0, y) }.width(40.dp).height(handleH)
                 .then(if (!touchable) Modifier else Modifier.pointerInput(Unit) {
@@ -399,18 +400,18 @@ private fun CrashReportDialog(app: VaultApp) {
     val t = text ?: return
     GlassAlertDialog(
         onDismissRequest = { runCatching { file.delete() }; text = null },
-        title = { Text(tr("O app fechou na última vez", "The app closed unexpectedly")) },
+        title = { Text(tr(R.string.the_app_closed_unexpectedly)) },
         text = {
             Column {
-                Text("Copie este texto e envie para quem está ajudando a corrigir.", fontSize = 13.sp)
+                Text(tr(R.string.copy_this_text_and_send_it), fontSize = 13.sp)
                 Spacer(Modifier.height(8.dp))
                 Text(t, fontSize = 10.sp, lineHeight = 12.sp, modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()))
             }
         },
         confirmButton = {
-            TextButton(onClick = { clip.setText(androidx.compose.ui.text.AnnotatedString(t)); Toast.makeText(ctx, "Copiado", Toast.LENGTH_SHORT).show() }) { Text(tr("Copiar", "Copy")) }
+            TextButton(onClick = { clip.setText(androidx.compose.ui.text.AnnotatedString(t)); Toast.makeText(ctx, tr(R.string.copied), Toast.LENGTH_SHORT).show() }) { Text(tr(R.string.copy)) }
         },
-        dismissButton = { TextButton(onClick = { runCatching { file.delete() }; text = null }) { Text(tr("Fechar", "Close")) } },
+        dismissButton = { TextButton(onClick = { runCatching { file.delete() }; text = null }) { Text(tr(R.string.close)) } },
     )
 }
 
@@ -437,7 +438,7 @@ fun VaultRoot(app: VaultApp) {
             if (!onboarded && (auth == AuthState.WaitPhone || auth == AuthState.NeedCredentials)) {
                 OnboardingScreen { app.prefs.onboarded = true; onboarded = true }
             } else when (val a = auth) {
-                AuthState.Init -> Loading("Conectando…")
+                AuthState.Init -> Unit // sem aviso no meio da tela enquanto conecta
                 AuthState.NeedCredentials -> CredentialsScreen(app.td)
                 AuthState.WaitPhone -> if (showCreds) {
                     CredentialsScreen(app.td, onBack = { showCreds = false }, onDone = { showCreds = false })
@@ -453,6 +454,7 @@ fun VaultRoot(app: VaultApp) {
             }
             if (app.lock.locked) LockOverlay(app.lock, app.prefs)
             CrashReportDialog(app)
+            if (auth == AuthState.Ready && !app.lock.locked) UpdatePrompt(app.prefs)
             }
         }
     }
@@ -508,14 +510,13 @@ fun MainShell(app: VaultApp, dark: Boolean, accent: Int, onAccent: (Int) -> Unit
     val meAvatar by vault.meAvatar.collectAsState()
     val tabs = remember(meName, meAvatar) {
         listOf(
-            BarTab(Ic.Image, tr("Galeria", "Gallery")), BarTab(Ic.Folder, tr("Arquivos", "Files")),
-            BarTab(Ic.Search, tr("Buscar", "Search")),
-            BarTab(Ic.Person, tr("Você", "You"), custom = { _ -> Box(Modifier.offset(y = 3.dp)) { UserAvatar(meName, 25.dp, 11.sp, photo = meAvatar, ring = false, whiteRing = false) } }),
+            BarTab(Ic.Image, tr(R.string.gallery)), BarTab(Ic.Folder, tr(R.string.files)),
+            BarTab(Ic.Search, tr(R.string.search)),
+            BarTab(Ic.Person, tr(R.string.you), custom = { _ -> Box(Modifier.offset(y = 3.dp)) { UserAvatar(meName, 25.dp, 11.sp, photo = meAvatar, ring = false, whiteRing = false) } }),
         )
     }
     val lite = LocalLite.current
     val cs = MaterialTheme.colorScheme
-    val imeOpen = WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current) > 0
 
     // Saiu da Galeria: fecha e limpa a pesquisa.
     LaunchedEffect(tab) {
@@ -526,7 +527,6 @@ fun MainShell(app: VaultApp, dark: Boolean, accent: Int, onAccent: (Int) -> Unit
     BackHandler(enabled = tab != 0) { tab = 0 }
     val closeSearch = { chrome.searchOpen = false; chrome.query = "" }
     BackHandler(enabled = chrome.searchOpen) { closeSearch() }
-    val searchActive = chrome.searchOpen || chrome.query.isNotEmpty()
 
     Box(Modifier.fillMaxSize()) {
         // Tudo que fica aqui dentro é o "fundo" que o liquid glass refrata (no modo leve nada é gravado).
@@ -538,13 +538,13 @@ fun MainShell(app: VaultApp, dark: Boolean, accent: Int, onAccent: (Int) -> Unit
             if (!ready) {
                 if (error != null) {
                     Column(Modifier.fillMaxSize().padding(32.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(tr("Não foi possível abrir o cofre", "Couldn't open the vault"), fontSize = 20.sp)
+                        Text(tr(R.string.couldn_t_open_the_vault), fontSize = 20.sp)
                         Spacer(Modifier.height(8.dp))
                         Text(error ?: "", color = MaterialTheme.colorScheme.error)
                         Spacer(Modifier.height(16.dp))
-                        Button(onClick = { vault.retry() }) { Text(tr("Tentar de novo", "Try again")) }
+                        Button(onClick = { vault.retry() }) { Text(tr(R.string.try_again)) }
                     }
-                } else Loading("Abrindo o cofre…")
+                }
             } else {
                 when (tab) {
                     0 -> GalleryScreen(vault, hz, chrome, app.prefs, refresh)
@@ -665,7 +665,7 @@ fun MainShell(app: VaultApp, dark: Boolean, accent: Int, onAccent: (Int) -> Unit
                 val f = frac
                 if (f != null) LinearProgressIndicator(progress = { f }, modifier = Modifier.fillMaxWidth().height(3.dp))
                 else LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(3.dp))
-                if (loaded > 0) Text("$loaded itens carregados…", fontSize = 11.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 16.dp, top = 2.dp))
+                if (loaded > 0) Text(tr(R.string.x_items_loaded, loaded), fontSize = 11.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 16.dp, top = 2.dp))
             }
         }
         if (showDownloads) DownloadManagerDialog(vault) { showDownloads = false }
@@ -673,7 +673,7 @@ fun MainShell(app: VaultApp, dark: Boolean, accent: Int, onAccent: (Int) -> Unit
 }
 
 private val BarBottomGap = 12.dp
-private val BarHeight = 64.dp
+
 
 /** Progresso do download que está sendo feito agora (o mais antigo dos ativos): enche e zera a cada arquivo. */
 private fun currentProgress(downs: List<Transfer>): Float =
@@ -709,7 +709,7 @@ private fun ViewerDownloadsButton(vault: Vault, onOpen: () -> Unit) {
     val progress = if (active.isEmpty()) 1f else currentProgress(downs)
     val anim by animateFloatAsState(progress, label = "vdlring")
     Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-        IconButton(onClick = onOpen) { Icon(Ic.Download, "Gestor de downloads", tint = iconTint) }
+        IconButton(onClick = onOpen) { Icon(Ic.Download, tr(R.string.download_manager), tint = iconTint) }
         if (active.isNotEmpty()) ProgressRing(anim, 44.dp, ringColor)
         if (active.size > 1) {
             Text(
@@ -729,8 +729,8 @@ private fun DownloadManagerDialog(vault: Vault, onClose: () -> Unit) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Column(Modifier.fillMaxSize().background(cs.background).statusBarsPadding().navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose) { Icon(Ic.Back, tr("Voltar", "Back"), tint = cs.onSurface) }
-                Text(tr("Gestor de downloads", "Download manager"), fontSize = 22.sp, modifier = Modifier.weight(1f))
+                IconButton(onClick = onClose) { Icon(Ic.Back, tr(R.string.back), tint = cs.onSurface) }
+                Text(tr(R.string.download_manager), fontSize = 22.sp, modifier = Modifier.weight(1f))
             }
             TransfersPage(vault)
         }
@@ -775,17 +775,15 @@ private fun UploadFab(chrome: ChromeState, vault: Vault, backdrop: Backdrop, gla
         if (uris.isEmpty()) return
         uris.forEach { u -> runCatching { ctx.contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
         runCatching { vault.upload(uris, pendFolder, pendAsFile) }
-            .onSuccess { Toast.makeText(ctx, "Enviando ${uris.size} arquivo(s)…", Toast.LENGTH_SHORT).show() }
-            .onFailure { Toast.makeText(ctx, it.message ?: "Não foi possível enviar", Toast.LENGTH_LONG).show() }
+            .onSuccess { Toast.makeText(ctx, tr(R.string.uploading_x_file_s, uris.size), Toast.LENGTH_SHORT).show() }
+            .onFailure { Toast.makeText(ctx, it.message ?: tr(R.string.couldn_t_upload), Toast.LENGTH_LONG).show() }
     }
     // "Outro app…": ACTION_GET_CONTENT lista MiXplorer, Solid Explorer etc.
     val otherPicker = rememberLauncherForActivityResult(PickFilesContract()) { handle(it) }
-    // Minigaleria do sistema (seletor de fotos): primeiro passo do envio na aba Arquivos.
-    val galleryPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { handle(it) }
 
     fun launchSafe(block: () -> Unit) {
         runCatching(block).onFailure {
-            Toast.makeText(ctx, "Não foi possível abrir essa opção neste aparelho", Toast.LENGTH_LONG).show()
+            Toast.makeText(ctx, tr(R.string.couldn_t_open_this_option_on), Toast.LENGTH_LONG).show()
         }
     }
 
@@ -816,11 +814,11 @@ private fun UploadFab(chrome: ChromeState, vault: Vault, backdrop: Backdrop, gla
                 backdrop = backdrop, style = glass, active = false, size = btn,
             ) {
                 when {
-                    selDl != null -> Icon(Ic.Download, "Baixar selecionados", tint = cs.onSurface, modifier = Modifier.size(ic * 0.94f))
+                    selDl != null -> Icon(Ic.Download, tr(R.string.download_selected), tint = cs.onSurface, modifier = Modifier.size(ic * 0.94f))
                     uploading -> CloudArrow(up = true, tint = cs.onSurface, arrow = TransferGreen)
                     downloading -> CloudArrow(up = false, tint = cs.onSurface, arrow = cs.primary)
                     else -> Box(contentAlignment = Alignment.Center) {
-                        Icon(Ic.Cloud, "Carregar", tint = cs.onSurface, modifier = Modifier.size(ic))
+                        Icon(Ic.Cloud, tr(R.string.load), tint = cs.onSurface, modifier = Modifier.size(ic))
                         Icon(Ic.Add, null, tint = cs.background, modifier = Modifier.size(plus).offset(y = 2.dp))
                     }
                 }
@@ -844,21 +842,6 @@ private fun UploadFab(chrome: ChromeState, vault: Vault, backdrop: Backdrop, gla
                         .padding(horizontal = if (compact) 4.dp else 6.dp, vertical = 1.dp),
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun SourceRow(icon: ImageVector, title: String, subtitle: String, onClick: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, null, tint = cs.onSurface, modifier = Modifier.size(26.dp))
-        Column(Modifier.padding(start = 14.dp)) {
-            Text(title, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, fontSize = 12.sp, color = cs.onSurfaceVariant)
         }
     }
 }
@@ -912,21 +895,8 @@ private fun FabProgressRing(progress: Float, color: Color, modifier: Modifier = 
 /** msgId:thumbFileId -> caminho da miniatura já resolvida (memória do processo). */
 private val thumbPaths = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-/** Opção "Animar GIFs" (Aparência). */
 @Composable
-private fun animateGifs(): Boolean = (LocalContext.current.applicationContext as VaultApp).prefs.animateGifs
-
-/** GIF do aparelho animado por cima da miniatura parada (só com a opção ligada). */
-@Composable
-private fun LocalGif(uri: Uri, name: String?, modifier: Modifier) {
-    if (!animateGifs()) return
-    val ctx = LocalContext.current
-    val gif = remember(uri, name) { name?.endsWith(".gif", true) ?: (ctx.contentResolver.getType(uri) == "image/gif") }
-    if (gif) AsyncImage(uri, null, modifier, contentScale = ContentScale.Crop)
-}
-
-@Composable
-fun Thumb(item: VaultItem, vault: Vault, modifier: Modifier = Modifier, badges: Boolean = true) {
+fun Thumb(item: VaultItem, vault: Vault, modifier: Modifier = Modifier, badges: Boolean = true, knownWidth: Dp? = null) {
     val ctx = LocalContext.current
     val tkey = "${item.msgId}:${item.thumbFileId}"
     // Caminho já conhecido entra de imediato (sem passar por "null" → ícone → imagem), o que fazia piscar ao voltar de uma categoria.
@@ -945,36 +915,38 @@ fun Thumb(item: VaultItem, vault: Vault, modifier: Modifier = Modifier, badges: 
             }
             AsyncImage(req, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         } else {
-            Icon(if (item.isMedia) Ic.Image else Ic.File, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f), modifier = Modifier.size(28.dp))
-        }
-        if (item.mime == "image/gif" && animateGifs()) {
-            val gif by produceState<File?>(null, item.msgId) { value = runCatching { vault.fullFile(item) }.getOrNull() }
-            gif?.let { AsyncImage(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+            if (item.isMedia) Icon(Ic.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f), modifier = Modifier.size(28.dp))
+            else FileArt(item, vault, Modifier.fillMaxSize(0.72f))
         }
         if (badges && (item.mime == "image/gif" || item.isVideo)) {
-            BoxWithConstraints(Modifier.matchParentSize()) {
-                // Tamanho do selo acompanha a miniatura: na grade máxima (células pequenas) ele encolhe ou some o texto.
-                val tiny = maxWidth < 60.dp
-                val compact = maxWidth < 96.dp
-                val fs = if (compact) 9.sp else 11.sp
-                val pad = if (tiny) 3.dp else if (compact) 4.dp else 6.dp
-                Row(
-                    Modifier.align(Alignment.TopStart).padding(pad).widthIn(max = maxWidth - pad * 2)
-                        .clip(RoundedCornerShape(if (tiny) 5.dp else 8.dp)).background(Color.Black.copy(alpha = 0.55f))
-                        .padding(horizontal = if (tiny) 3.dp else if (compact) 4.dp else 6.dp, vertical = if (tiny) 1.dp else 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (item.isVideo) {
-                        Icon(Ic.Play, null, tint = Color.White, modifier = Modifier.size(if (tiny) 9.dp else if (compact) 11.dp else 14.dp))
-                        if (!tiny) {
-                            Spacer(Modifier.width(3.dp))
-                            Text(fmtDuration(item.duration), color = Color.White, fontSize = fs, maxLines = 1, softWrap = false)
-                        }
-                    } else {
-                        Text("GIF", color = Color.White, fontSize = if (tiny) 8.sp else fs, maxLines = 1, softWrap = false)
-                    }
-                }
+            if (knownWidth != null) Box(Modifier.matchParentSize()) { ThumbBadge(item, knownWidth) }
+            else BoxWithConstraints(Modifier.matchParentSize()) { ThumbBadge(item, maxWidth) }
+        }
+    }
+}
+
+/** Selo de duração (vídeo) ou "GIF" no canto da miniatura. */
+@Composable
+private fun BoxScope.ThumbBadge(item: VaultItem, width: Dp) {
+    // Tamanho do selo acompanha a miniatura: na grade máxima (células pequenas) ele encolhe ou some o texto.
+    val tiny = width < 60.dp
+    val compact = width < 96.dp
+    val fs = if (compact) 9.sp else 11.sp
+    val pad = if (tiny) 3.dp else if (compact) 4.dp else 6.dp
+    Row(
+        Modifier.align(Alignment.TopStart).padding(pad).widthIn(max = width - pad * 2)
+            .clip(RoundedCornerShape(if (tiny) 5.dp else 8.dp)).background(Color.Black.copy(alpha = 0.55f))
+            .padding(horizontal = if (tiny) 3.dp else if (compact) 4.dp else 6.dp, vertical = if (tiny) 1.dp else 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (item.isVideo) {
+            Icon(Ic.Play, null, tint = Color.White, modifier = Modifier.size(if (tiny) 9.dp else if (compact) 11.dp else 14.dp))
+            if (!tiny) {
+                Spacer(Modifier.width(3.dp))
+                Text(fmtDuration(item.duration), color = Color.White, fontSize = fs, maxLines = 1, softWrap = false)
             }
+        } else {
+            Text("GIF", color = Color.White, fontSize = if (tiny) 8.sp else fs, maxLines = 1, softWrap = false)
         }
     }
 }
@@ -983,14 +955,43 @@ fun Thumb(item: VaultItem, vault: Vault, modifier: Modifier = Modifier, badges: 
 // Galeria
 // ======================================================================
 
+/**
+ * Resolve, uma por vez, as miniaturas pequenas do Telegram ao redor do que está na tela.
+ * Arquivos sem miniatura própria ficam de fora, para não baixar nada grande antes da hora.
+ */
+@Composable
+private fun PrefetchThumbs(state: LazyGridState, rows: List<GRow>, vault: Vault) {
+    LaunchedEffect(state, rows) {
+        androidx.compose.runtime.snapshotFlow { state.firstVisibleItemIndex }.collectLatest { first ->
+            val shown = state.layoutInfo.visibleItemsInfo.size.coerceAtLeast(12)
+            val ahead = (first + shown)..(first + shown * 3)
+            val behind = (first - shown) until first
+            for (i in ahead + behind) {
+                val items = when (val r = rows.getOrNull(i)) {
+                    is GCell -> listOf(r.item)
+                    is GMosaic -> r.items
+                    else -> emptyList()
+                }
+                for (m in items) {
+                    if (m.thumbFileId == 0 || m.thumbFileId == m.fileId) continue
+                    val key = "${m.msgId}:${m.thumbFileId}"
+                    if (thumbPaths.containsKey(key)) continue
+                    val path = try { vault.thumbPath(m) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { null }
+                    if (path != null) thumbPaths[key] = path
+                }
+            }
+        }
+    }
+}
+
 /** Chave do mês (ano*12 + mês) a partir do número do dia. */
 private fun monthOfDay(day: Int): Int = java.time.LocalDate.ofEpochDay(day.toLong()).let { it.year * 12 + it.monthValue }
 
 private sealed interface GRow { val key: String }
-private data class GHeader(val label: String, val day: Int, val n: Int = 0) : GRow { override val key get() = "h$day-$n" }
-private data class GCell(val item: VaultItem) : GRow { override val key get() = "m${item.msgId}" }
+private data class GHeader(val label: String, val day: Int, val n: Int = 0) : GRow { override val key: String = "h$day-$n" }
+private data class GCell(val item: VaultItem) : GRow { override val key: String = "m${item.msgId}" }
 /** Linha do Mosaico: fotos lado a lado, cada uma com largura proporcional à sua forma; [denom] = soma das proporções da linha (ou o mínimo, na última). */
-private data class GMosaic(val items: List<VaultItem>, val denom: Float) : GRow { override val key get() = "z${items.first().msgId}" }
+private data class GMosaic(val items: List<VaultItem>, val denom: Float) : GRow { override val key: String = "z${items.first().msgId}" }
 
 /** Uma linha do Mosaico (fotos lado a lado, largura proporcional à forma), usada na Galeria e nos resultados da Buscar. */
 @Composable
@@ -1076,8 +1077,8 @@ private fun dayLabel(day: Int): String {
     val diff = dayKey((System.currentTimeMillis() / 1000L).toInt()) - day
     val date = java.time.LocalDate.ofEpochDay(day.toLong())
     return when {
-        diff == 0 -> tr("Hoje", "Today")
-        diff == 1 -> tr("Ontem", "Yesterday")
+        diff == 0 -> tr(R.string.today)
+        diff == 1 -> tr(R.string.yesterday)
         diff in 2..6 -> date.format(java.time.format.DateTimeFormatter.ofPattern("EEEE", java.util.Locale.getDefault()))
         else -> date.format(java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM))
     }
@@ -1087,21 +1088,23 @@ private fun dayLabel(day: Int): String {
 @Composable
 private fun MonthsScreen(media: List<VaultItem>, vault: Vault, onClose: () -> Unit, onPick: (Int) -> Unit) {
     val cs = MaterialTheme.colorScheme
-    val years = remember(media) {
-        media.groupBy { monthOfDay(dayKey(it.date)) }.toList().sortedByDescending { it.first }.groupBy { (it.first - 1) / 12 }.toList()
+    val years by produceState(emptyList<Pair<Int, List<Pair<Int, List<VaultItem>>>>>(), media) {
+        value = withContext(Dispatchers.Default) {
+            media.groupBy { monthOfDay(dayKey(it.date)) }.toList().sortedByDescending { it.first }.groupBy { (it.first - 1) / 12 }.toList()
+        }
     }
     val now = remember { monthOfDay(dayKey((System.currentTimeMillis() / 1000L).toInt())) }
-    fun count(n: Int) = if (n == 1) "1 item" else "$n " + tr("itens", "items")
+    fun count(n: Int) = if (n == 1) tr(R.string.s_1_item) else "$n " + tr(R.string.items)
     val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Column(Modifier.fillMaxSize().background(cs.background).padding(top = top)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(44.dp).clip(CircleShape).background(cs.surfaceContainerHigh).clickable(onClick = onClose), contentAlignment = Alignment.Center) {
-                    Icon(Ic.Close, tr("Fechar", "Close"), tint = cs.onSurface)
+                    Icon(Ic.Close, tr(R.string.close), tint = cs.onSurface)
                 }
                 Spacer(Modifier.width(16.dp))
-                Text(tr("Meses", "Months"), fontSize = 22.sp, color = cs.onSurface)
+                Text(tr(R.string.months), fontSize = 22.sp, color = cs.onSurface)
             }
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = bottom + 24.dp)) {
                 years.forEach { (year, months) ->
@@ -1130,7 +1133,7 @@ private fun MonthsScreen(media: List<VaultItem>, vault: Vault, onClose: () -> Un
                                         fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = cs.onSurface, modifier = Modifier.padding(start = 4.dp, top = 8.dp),
                                     )
                                     Text(
-                                        (if (month == now) tr("Este mês", "This month") + " · " else "") + count(list.size),
+                                        (if (month == now) tr(R.string.this_month) + " · " else "") + count(list.size),
                                         fontSize = 13.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp),
                                     )
                                 }
@@ -1171,6 +1174,58 @@ private fun DayHeader(label: String, selecting: Boolean, checked: Boolean, onTog
 
 private data class GCat(val id: String, val label: String, val items: List<VaultItem>, val sub: String = "")
 
+private fun storySub(total: Int, shown: Int): String = when {
+    total > shown -> tr(R.string.x_recent_from_x_items, shown, total)
+    total == 1 -> tr(R.string.s_1_item)
+    else -> "$total " + tr(R.string.items)
+}
+
+private fun storyCard(id: String, label: String, items: List<VaultItem>) =
+    items.take(STORY_MAX).let { GCat(id, label, it, storySub(items.size, it.size)) }
+
+/** Cartões do topo da Galeria, na ordem e com os tipos escolhidos em Aparência → Cartões de história. */
+private fun buildStoryCards(types: List<StoryType>, all: List<VaultItem>, places: List<Place>, createdAlbums: Set<String>): List<GCat> {
+    val newest = compareByDescending<VaultItem> { it.sentAt }.thenByDescending { it.msgId }
+    val media = all.filter { it.showInGallery && it.folder.isEmpty() }
+    val byOrigin = media.filter { it.origin.isNotBlank() }.groupBy { it.origin.trim().lowercase() }.values
+        .map { it.sortedWith(newest) }.sortedByDescending { it.first().sentAt }
+    fun album(g: List<VaultItem>) = isUserAlbum(g.first().origin, g, createdAlbums)
+    fun single(id: String, label: String, items: List<VaultItem>) =
+        if (items.isEmpty()) emptyList() else listOf(storyCard(id, label, items))
+    // Um único cartão de Favoritos.
+    val favorites = if (StoryType.Favorites !in types) emptyList() else single("fav", tr(R.string.favorites), media.filter { it.fav }.sortedWith(newest))
+    val placeCards = if (StoryType.Places !in types) emptyList() else places.take(STORY_CARDS).map { storyCard("p:" + it.name, it.name, it.items.sortedWith(newest)) }
+
+    // Vagas que sobram: álbuns e pastas com atividade mais recente. Quem ficou mais parado sai.
+    var free = STORY_CARDS - favorites.size - minOf(1, placeCards.size)
+    val albumCards = ArrayList<GCat>()
+    val folderCards = ArrayList<GCat>()
+    for (g in byOrigin) { // já vem do mais recente para o mais antigo
+        if (free <= 0) break
+        val name = g.first().origin.trim()
+        // Álbum e pasta são separados: álbum desligado não volta como cartão de pasta.
+        val userAlbum = album(g)
+        if (userAlbum && StoryType.Albums in types) albumCards.add(storyCard("a:$name", name, g))
+        else if (!userAlbum && StoryType.Folders in types) folderCards.add(storyCard("o:" + name.lowercase(), name, g))
+        else continue
+        free--
+    }
+    val shownPlaces = placeCards.take(minOf(1, placeCards.size) + maxOf(0, free))
+
+    return types.flatMap { type ->
+        when (type) {
+            StoryType.Albums -> albumCards
+            StoryType.Places -> shownPlaces
+            StoryType.Favorites -> favorites
+            StoryType.Folders -> folderCards
+        }
+    }.take(STORY_CARDS)
+}
+
+private const val STORY_CARDS = 6
+
+private var galleryLastCats: List<GCat> = emptyList()
+
 private class MonthGroup(val start: Int, val label: String, val count: Int, val cover: VaultItem?)
 
 /** Agrupa as linhas da galeria por mês (para o balão da alça de rolagem rápida). */
@@ -1209,7 +1264,7 @@ private fun List<MonthGroup>.at(i: Int): ScrubInfo? {
         if (this[mid].start <= i) lo = mid else hi = mid - 1
     }
     val g = this[lo]
-    return ScrubInfo(g.label, if (g.count == 1) "1 item" else "${g.count} itens", g.cover)
+    return ScrubInfo(g.label, if (g.count == 1) tr(R.string.s_1_item) else tr(R.string.x_items, g.count), g.cover)
 }
 
 // ---------- busca por data ("7 de dezembro", "dez 2026", "07/12/2026", "2026") ----------
@@ -1247,16 +1302,23 @@ private fun dateMatches(spec: Triple<Int?, Int?, Int?>, epochSec: Int): Boolean 
 
 // ---------- seleção múltipla / ações em lote ----------
 
-private val galleryLastRows = arrayOf<List<GRow>>(emptyList())
+private class GalleryData(
+    val rows: List<GRow>, val media: List<VaultItem>,
+    val idsByDay: Map<Int, List<Long>>, val idsByMonth: Map<Int, List<Long>>, val indexOf: Map<Long, Int>,
+)
+/** O que a grade mostra: linhas (já em Mosaico, se ligado) e meses, sempre da mesma [data]. */
+private class GalleryView(val data: GalleryData, val rows: List<GRow>, val months: List<MonthGroup>)
+private var galleryLastView: GalleryView? = null
+private val galleryLastRows = arrayOf(GalleryData(emptyList(), emptyList(), emptyMap(), emptyMap(), emptyMap()))
 private var lastHub: HubData? = null
 
 @Composable
-private fun SelectableCell(item: VaultItem, vault: Vault, selected: Boolean, selecting: Boolean, onClick: () -> Unit, onLong: () -> Unit, mod: Modifier = Modifier.aspectRatio(1f)) {
+private fun SelectableCell(item: VaultItem, vault: Vault, selected: Boolean, selecting: Boolean, onClick: () -> Unit, onLong: () -> Unit, mod: Modifier = Modifier.aspectRatio(1f), width: Dp? = null) {
     val cs = MaterialTheme.colorScheme
     Box(mod.combinedClickable(onClick = onClick, onLongClick = onLong)) {
-        Thumb(item, vault, Modifier.fillMaxSize().then(if (selected) Modifier.padding(10.dp).clip(RoundedCornerShape(10.dp)) else Modifier))
+        Thumb(item, vault, Modifier.fillMaxSize().then(if (selected) Modifier.padding(10.dp).clip(RoundedCornerShape(10.dp)) else Modifier), knownWidth = width)
         if (item.fav) Icon(
-            Ic.Heart, "Favorito", tint = Color(0xFFFF6B8A),
+            Ic.Heart, tr(R.string.favorite), tint = Color(0xFFFF6B8A),
             modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp).size(26.dp),
         )
         if (selecting) {
@@ -1277,7 +1339,7 @@ internal fun SelectionBar(
     onFav: (() -> Unit)? = null, favActive: Boolean = false,
     totalSize: Long = -1L, onSimilar: (() -> Unit)? = null, onNone: (() -> Unit)? = null,
     onCopy: (() -> Unit)? = null, onRename: (() -> Unit)? = null, onInfo: (() -> Unit)? = null,
-    onCover: (() -> Unit)? = null, unit: String = "item", units: String = "itens", onRestore: (() -> Unit)? = null,
+    onCover: (() -> Unit)? = null, unit: String = tr(R.string.item), units: String = tr(R.string.items), onRestore: (() -> Unit)? = null,
     onVault: (() -> Unit)? = null, onAlbum: (() -> Unit)? = null, onToAlbum: (() -> Unit)? = null,
     vault: Vault? = null, items: (() -> List<VaultItem>)? = null, hideAlbum: Boolean = false,
 ) {
@@ -1285,42 +1347,42 @@ internal fun SelectionBar(
     var copying by remember { mutableStateOf(false) }
     var albuming by remember { mutableStateOf(false) }
     // Galeria e Buscar: "Mover" é para álbum. A aba Arquivos (tem onCopy) continua movendo entre pastas.
-    val toAlbum = items != null && vault != null && onRestore == null && onCopy == null && unit == "item"
+    val toAlbum = items != null && vault != null && onRestore == null && onCopy == null && unit == tr(R.string.item)
     val acts = ArrayList<SelAction>()
-    if (items != null && vault != null) acts += SelAction(Ic.Share, tr("Compartilhar", "Share")) { shareMany(ctx.applicationContext, vault, items()) }
-    if (onFav != null) acts += SelAction(if (favActive) Ic.Heart else Ic.HeartOutline, tr("Favorito", "Favorite"), onClick = onFav)
-    else if (items != null && vault != null && onRestore == null && unit == "item") {
+    if (items != null && vault != null) acts += SelAction(Ic.Share, tr(R.string.share)) { shareMany(ctx.applicationContext, vault, items()) }
+    if (onFav != null) acts += SelAction(if (favActive) Ic.Heart else Ic.HeartOutline, tr(R.string.favorite), onClick = onFav)
+    else if (items != null && vault != null && onRestore == null && unit == tr(R.string.item)) {
         // Favorito da Galeria é o campo "fav" (o da aba Arquivos é "fileFav").
         val l = items()
         val all = l.isNotEmpty() && l.all { it.fav }
-        acts += SelAction(if (all) Ic.Heart else Ic.HeartOutline, tr("Favorito", "Favorite")) {
+        acts += SelAction(if (all) Ic.Heart else Ic.HeartOutline, tr(R.string.favorite)) {
             val chosen = items()
             val app = ctx.applicationContext
             onClose()
             MainScope().launch {
                 var fail = 0
                 chosen.filter { it.fav == all }.forEach { x -> try { vault.setFav(x, !all) } catch (e: Throwable) { fail++ } }
-                val msg = if (fail > 0) "Não foi possível atualizar $fail item(ns)" else if (all) tr("Removido dos favoritos", "Removed from favorites") else tr("Adicionado aos favoritos", "Added to favorites")
+                val msg = if (fail > 0) tr(R.string.couldn_t_update_x_item_s, fail) else if (all) tr(R.string.removed_from_favorites) else tr(R.string.added_to_favorites)
                 Toast.makeText(app, msg, Toast.LENGTH_SHORT).show()
             }
         }
     }
-    if (onCopy != null) acts += SelAction(Ic.CopyO, tr("Copiar", "Copy"), onClick = onCopy)
-    else if (items != null && vault != null && onRestore == null && unit == "item") acts += SelAction(Ic.CopyO, tr("Copiar", "Copy")) { copying = true }
-    if (onRestore != null) acts += SelAction(Ic.History, tr("Restaurar", "Restore"), onClick = onRestore)
+    if (onCopy != null) acts += SelAction(Ic.CopyO, tr(R.string.copy), onClick = onCopy)
+    else if (items != null && vault != null && onRestore == null && unit == tr(R.string.item)) acts += SelAction(Ic.CopyO, tr(R.string.copy)) { copying = true }
+    if (onRestore != null) acts += SelAction(Ic.History, tr(R.string.restore), onClick = onRestore)
     else if (toAlbum && hideAlbum) { /* Tipos de mídia / Documentos: sem "Álbum" (nem criar álbum) */ }
-    else if (toAlbum) acts += SelAction(Ic.ToAlbum, tr("Álbum", "Album")) { albuming = true }
-    else acts += SelAction(if (unit == "álbum") Ic.ToAlbum else Ic.FolderO, tr("Mover", "Move"), onClick = onMove)
-    if (onDelete != null) acts += SelAction(Ic.DeleteO, tr("Lixeira", "Trash"), danger = true, onClick = onDelete)
-    if (onVault != null) acts += SelAction(Ic.Lock, tr("Cofre", "Vault"), onClick = onVault)
+    else if (toAlbum) acts += SelAction(Ic.ToAlbum, tr(R.string.album)) { albuming = true }
+    else acts += SelAction(if (unit == tr(R.string.album_2)) Ic.ToAlbum else Ic.FolderO, tr(R.string.move), onClick = onMove)
+    if (onDelete != null) acts += SelAction(Ic.DeleteO, tr(R.string.trash), danger = true, onClick = onDelete)
+    if (onVault != null) acts += SelAction(Ic.Lock, tr(R.string.vault), onClick = onVault)
     // Álbuns: sem mini-menu acima da contagem; renomear vira botão da própria barra.
-    if (onRename != null && unit == "álbum") acts += SelAction(Ic.EditO, tr("Renomear", "Rename"), onClick = onRename)
+    if (onRename != null && unit == tr(R.string.album_2)) acts += SelAction(Ic.EditO, tr(R.string.rename), onClick = onRename)
     val extras = ArrayList<Pair<String, () -> Unit>>()
-    if (onSimilar != null) extras += tr("Selecionar iguais", "Select identical") to onSimilar
-    if (onRename != null && unit != "álbum") extras += tr("Renomear", "Rename") to onRename
-    if (onInfo != null) extras += tr("Informações", "Details") to onInfo
-    if (onTag != null) extras += tr("Etiquetar", "Tag") to onTag
-    if (onCover != null) extras += tr("Trocar miniatura", "Change cover") to onCover
+    if (onSimilar != null) extras += tr(R.string.select_identical) to onSimilar
+    if (onRename != null && unit != tr(R.string.album_2)) extras += tr(R.string.rename) to onRename
+    if (onInfo != null) extras += tr(R.string.details) to onInfo
+    if (onTag != null) extras += tr(R.string.tag) to onTag
+    if (onCover != null) extras += tr(R.string.change_cover) to onCover
     SelectionHost(hz, count, onClose, onAll, acts, extras)
     if (albuming && vault != null && items != null) {
         val prefs = (ctx.applicationContext as VaultApp).prefs
@@ -1340,7 +1402,7 @@ internal fun SelectionBar(
         }
         GlassAlertDialog(
             onDismissRequest = { albuming = false },
-            title = { Text(tr("Mover para álbum", "Move to album")) },
+            title = { Text(tr(R.string.move_to_album)) },
             text = {
                 Column {
                     LazyColumn(Modifier.heightIn(max = 240.dp)) {
@@ -1348,25 +1410,25 @@ internal fun SelectionBar(
                             Text(name, fontSize = 16.sp, modifier = Modifier.fillMaxWidth().clickable { send(name) }.padding(vertical = 12.dp))
                         }
                     }
-                    OutlinedTextField(novo, { novo = it }, singleLine = true, label = { Text(tr("Ou um álbum novo", "Or a new album")) })
+                    OutlinedTextField(novo, { novo = it }, singleLine = true, label = { Text(tr(R.string.or_a_new_album)) })
                 }
             },
-            confirmButton = { TextButton(enabled = novo.isNotBlank(), onClick = { send(novo) }) { Text(tr("Mover para novo", "Move to new")) } },
-            dismissButton = { TextButton(onClick = { albuming = false }) { Text(tr("Cancelar", "Cancel")) } },
+            confirmButton = { TextButton(enabled = novo.isNotBlank(), onClick = { send(novo) }) { Text(tr(R.string.move_to_new)) } },
+            dismissButton = { TextButton(onClick = { albuming = false }) { Text(tr(R.string.cancel)) } },
         )
     }
     if (copying && vault != null && items != null) {
         val all by vault.items.collectAsState()
-        MoveDialog(tr("Copiar para", "Copy to"), allFolderPaths(all), onDismiss = { copying = false }) { dest ->
+        MoveDialog(tr(R.string.copy_to), allFolderPaths(all), onDismiss = { copying = false }) { dest ->
             copying = false
             val l = items()
             onClose()
             val app = ctx.applicationContext
-            Toast.makeText(app, tr("Copiando…", "Copying…"), Toast.LENGTH_SHORT).show()
+            Toast.makeText(app, tr(R.string.copying), Toast.LENGTH_SHORT).show()
             MainScope().launch {
                 var fail = 0
                 l.forEach { f -> try { vault.copyTo(f, dest) } catch (e: Throwable) { fail++ } }
-                Toast.makeText(app, if (fail == 0) tr("Copiado", "Copied") else "$fail não puderam ser copiados", Toast.LENGTH_SHORT).show()
+                Toast.makeText(app, if (fail == 0) tr(R.string.copied) else tr(R.string.x_couldn_t_be_copied, fail), Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -1374,14 +1436,14 @@ internal fun SelectionBar(
 
 internal fun shareMany(ctx: android.content.Context, vault: Vault, list: List<VaultItem>) {
     if (list.isEmpty()) return
-    Toast.makeText(ctx, tr("Preparando para compartilhar…", "Preparing to share…"), Toast.LENGTH_SHORT).show()
+    Toast.makeText(ctx, tr(R.string.preparing_to_share), Toast.LENGTH_SHORT).show()
     MainScope().launch {
         try {
             val uris = ArrayList<Uri>()
             list.forEach { uris += FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", vault.fetch(it)) }
             sendUris(ctx, uris, list.map { it.mime }.distinct().singleOrNull()?.ifBlank { null } ?: "*/*")
         } catch (e: Throwable) {
-            Toast.makeText(ctx, e.message ?: tr("Erro ao compartilhar", "Error sharing"), Toast.LENGTH_LONG).show()
+            Toast.makeText(ctx, e.message ?: tr(R.string.error_sharing), Toast.LENGTH_LONG).show()
         }
     }
 }
@@ -1403,68 +1465,49 @@ internal fun ConfirmDeleteDialog(what: String, permanent: Boolean = false, onCon
     if (!permanent) {
         GlassAlertDialog(
             onDismissRequest = onDismiss,
-            title = { Text("Mover $what para a Lixeira?") },
-            text = { Text("Fica na Lixeira (aba Buscar) até você excluir de vez, e dá para restaurar.") },
-            confirmButton = { TextButton(onClick = onConfirm) { Text(tr("Mover para a Lixeira", "Move to Trash"), color = cs.error) } },
-            dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancelar", "Cancel")) } },
+            title = { Text(tr(R.string.move_x_to_the_trash, what)) },
+            text = { Text(tr(R.string.stays_in_the_trash_search_tab)) },
+            confirmButton = { TextButton(onClick = onConfirm) { Text(tr(R.string.move_to_trash), color = cs.error) } },
+            dismissButton = { TextButton(onClick = onDismiss) { Text(tr(R.string.cancel)) } },
         )
         return
     }
     GlassAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (step == 0) "Excluir $what?" else "Tem certeza?") },
+        title = { Text(if (step == 0) tr(R.string.delete_x, what) else tr(R.string.are_you_sure)) },
         text = {
             Text(
-                if (step == 0) "Será apagado das suas Mensagens salvas no Telegram."
-                else "Última confirmação: excluir $what é definitivo e não pode ser desfeito.",
+                if (step == 0) tr(R.string.it_will_be_erased_from_your)
+                else tr(R.string.last_confirmation_deleting_x_is_permanent, what),
             )
         },
         confirmButton = {
             TextButton(onClick = { if (step == 0) step = 1 else onConfirm() }) {
-                Text(if (step == 0) "Continuar" else "Excluir definitivamente", color = if (step == 0) cs.primary else cs.error)
+                Text(if (step == 0) tr(R.string.continue_label) else tr(R.string.delete_permanently_2), color = if (step == 0) cs.primary else cs.error)
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancelar", "Cancel")) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr(R.string.cancel)) } },
     )
 }
 
 private fun downloadMany(ctx: android.content.Context, vault: Vault, list: List<VaultItem>) {
-    Toast.makeText(ctx, "Baixando ${list.size} arquivo(s)… toque no botão de downloads no topo", Toast.LENGTH_SHORT).show()
+    Toast.makeText(ctx, tr(R.string.downloading_x_file_s_tap_the, list.size), Toast.LENGTH_SHORT).show()
     vault.downloadToDevice(list)
 }
 
 private fun moveMany(scope: kotlinx.coroutines.CoroutineScope, ctx: android.content.Context, vault: Vault, list: List<VaultItem>, dest: String) {
-    Toast.makeText(ctx, "Movendo ${list.size} item(ns)…", Toast.LENGTH_SHORT).show()
+    Toast.makeText(ctx, tr(R.string.moving_x_item_s, list.size), Toast.LENGTH_SHORT).show()
     scope.launch {
         var failed = 0
         for (m in list) { try { vault.move(m, dest) } catch (_: Throwable) { failed++ } }
-        Toast.makeText(ctx, if (failed == 0) "Movido" else "$failed item(ns) não puderam ser movidos", Toast.LENGTH_LONG).show()
+        Toast.makeText(ctx, if (failed == 0) tr(R.string.moved) else tr(R.string.x_item_s_couldn_t_be, failed), Toast.LENGTH_LONG).show()
     }
 }
 
 private fun deleteMany(scope: kotlinx.coroutines.CoroutineScope, ctx: android.content.Context, vault: Vault, list: List<VaultItem>) {
     scope.launch {
-        try { vault.moveToTrash(list) } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr("Erro ao excluir", "Error deleting"), Toast.LENGTH_LONG).show() }
+        try { vault.moveToTrash(list) } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr(R.string.error_deleting), Toast.LENGTH_LONG).show() }
     }
-}
-
-/** Quanto do cartão está visível na faixa (0 = fora, 1 = inteiro). Lido na fase de desenho: não recompõe. */
-private fun catVisible(state: LazyListState, key: Any): Float {
-    val li = state.layoutInfo
-    val info = li.visibleItemsInfo.firstOrNull { it.key == key } ?: return 1f
-    val s = info.offset.toFloat()
-    val vis = minOf(s + info.size, li.viewportEndOffset.toFloat()) - maxOf(s, li.viewportStartOffset.toFloat())
-    return (vis / info.size).coerceIn(0f, 1f)
-}
-
-/** Posição do cartão em relação ao centro da faixa (-0,6 a 0,6): usada no efeito de paralaxe da imagem. */
-private fun catParallax(state: LazyListState, key: Any): Float {
-    val li = state.layoutInfo
-    val info = li.visibleItemsInfo.firstOrNull { it.key == key } ?: return 0f
-    val center = info.offset + info.size / 2f
-    val vc = (li.viewportStartOffset + li.viewportEndOffset) / 2f
-    val span = (li.viewportEndOffset - li.viewportStartOffset).toFloat().coerceAtLeast(1f)
-    return ((center - vc) / span).coerceIn(-0.6f, 0.6f)
 }
 
 /** msgId -> capa em alta já pronta (memória do processo). */
@@ -1481,8 +1524,10 @@ private fun CoverImage(item: VaultItem, vault: Vault, modifier: Modifier = Modif
             value = r
         }
     }
+    var thumbGone by remember(item.msgId) { mutableStateOf(false) }
+    LaunchedEffect(hi) { if (hi != null) { delay(450); thumbGone = true } }
     Box(modifier) {
-        Thumb(item, vault, Modifier.fillMaxSize(), badges = false)
+        if (!thumbGone) Thumb(item, vault, Modifier.fillMaxSize(), badges = false)
         hi?.let { p ->
             val req = remember(p) { ImageRequest.Builder(ctx).data(File(p)).memoryCacheKey(p).crossfade(200).build() }
             AsyncImage(req, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -1534,21 +1579,25 @@ private fun CategoryRow(cats: List<GCat>, vault: Vault, onPick: (String) -> Unit
             else real ?: newest
         }
         val ic = Ic.Folder
-        val lite = LocalLite.current
-        // A capa é o "fundo" que o vidro do ícone e do título refrata (o vidro fica fora da camada gravada).
-        val cardBackdrop = rememberLayerBackdrop()
-        val gb = if (lite) null else cardBackdrop
         Box(
             Modifier.width(176.dp).height(190.dp).clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
                 .clickable { onPick(c.id) },
         ) {
-            Box(Modifier.fillMaxSize().then(if (lite) Modifier else Modifier.layerBackdrop(cardBackdrop))) {
+            Box(Modifier.fillMaxSize()) {
                 if (cover != null) CoverImage(cover, vault, Modifier.fillMaxSize())
             }
             Box(
-                Modifier.align(Alignment.TopStart).padding(12.dp).size(34.dp).videoGlass(gb, CircleShape),
+                Modifier.align(Alignment.TopStart).padding(5.dp).size(48.dp),
                 contentAlignment = Alignment.Center,
-            ) { Icon(ic, null, tint = Color.White, modifier = Modifier.size(19.dp)) }
+            ) {
+                // Círculo escuro simples: o vidro líquido (desfoque + lente) em cada cartão pesava ao rolar a faixa.
+                Box(
+                    Modifier.size(34.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.42f)).border(1.dp, Color.White.copy(alpha = 0.2f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(ic, null, tint = Color.White, modifier = Modifier.size(19.dp))
+                }
+            }
             // Nome sem vidro: só um degradê escuro na base para o texto ficar legível sobre qualquer capa.
             Box(
                 Modifier.align(Alignment.BottomStart).fillMaxWidth().height(96.dp)
@@ -1558,7 +1607,7 @@ private fun CategoryRow(cats: List<GCat>, vault: Vault, onPick: (String) -> Unit
                 Modifier.align(Alignment.BottomStart).padding(start = 14.dp, end = 12.dp, bottom = 14.dp).widthIn(max = 156.dp),
             ) {
                 Text(c.label, fontSize = 17.sp, fontWeight = FontWeight.Medium, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(c.sub.ifEmpty { if (c.items.size == 1) "1 item" else "${c.items.size} " + tr("itens", "items") }, fontSize = 12.sp, color = Color.White.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(c.sub.ifEmpty { if (c.items.size == 1) tr(R.string.s_1_item) else "${c.items.size} " + tr(R.string.items) }, fontSize = 12.sp, color = Color.White.copy(alpha = 0.85f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
       }
@@ -1605,28 +1654,23 @@ fun GalleryScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs
 
     // Cards do topo da Galeria: até 6 pastas do celular (pasta de origem), cada uma com as últimas fotos enviadas dela.
     // Ao tocar, abre a tela de slides com essas fotos.
-    val cats = remember(all) {
-        all.filter { it.showInGallery && it.folder.isEmpty() && it.origin.isNotBlank() }   // fotos, GIFs e vídeos
-            .groupBy { it.origin.trim().lowercase() }
-            .values
-            .map { g -> g.sortedWith(compareByDescending<VaultItem> { it.sentAt }.thenByDescending { it.msgId }) }   // enviadas por último primeiro (data de envio)
-            .sortedByDescending { it.first().sentAt }           // pastas com envio mais recente primeiro
-            .take(6)
-            .map { g ->
-                val shown = g.take(STORY_MAX)
-                val sub = when {
-                    g.size > shown.size -> tr("${shown.size} recentes de ${g.size} itens", "${shown.size} recent from ${g.size} items")
-                    g.size == 1 -> "1 item"
-                    else -> "${g.size} " + tr("itens", "items")
-                }
-                val label = g.first().origin.trim()
-                GCat("o:" + label.lowercase(), label, shown, sub)
-            }
+    // Calculado fora da thread principal (agrupar milhares de itens a cada mudança da lista travava a rolagem).
+    // O último resultado fica guardado: voltar para a aba já mostra os cards, sem a grade "pular".
+    var cats by remember { mutableStateOf(galleryLastCats) }
+    val storyTypes = storyOrder(prefs).filter { it.name !in prefs.storyOff }
+    // Locais só são calculados (nome da cidade) quando o cartão está ligado.
+    val wantPlaces = prefs.storyCards && StoryType.Places in storyTypes
+    val places = rememberPlaces(remember(all, wantPlaces) { if (wantPlaces) all.filter { it.showInGallery && it.folder.isEmpty() && it.geo.isNotBlank() } else emptyList() })
+    LaunchedEffect(all, prefs.storyCards, storyTypes, places, prefs.createdAlbums) {
+        if (!prefs.storyCards) return@LaunchedEffect   // cards desligados: nem calcula
+        cats = withContext(Dispatchers.Default) {
+            buildStoryCards(storyTypes, all, places, prefs.createdAlbums)
+        }.also { galleryLastCats = it }
     }
 
     // Linhas já calculadas por categoria/pesquisa ficam guardadas: voltar de Favoritos/Vídeos/GIFs mostra a home na hora,
     // sem passar por uma lista vazia/antiga (era isso que fazia as imagens piscarem).
-    val rowsCache = remember(all) { mutableStateMapOf<String, List<GRow>>() }
+    val rowsCache = remember(all) { mutableStateMapOf<String, GalleryData>() }
     val rowsKey = cat + "\u0001" + query.trim()
     // Guardado fora da composição: ao voltar para a aba (ela é recriada), a grade já aparece cheia em vez de passar por "Nenhuma mídia".
     val lastRows = galleryLastRows
@@ -1645,23 +1689,38 @@ fun GalleryScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs
                     if (d != last) { out.add(GHeader(fmtDay(m.date), d, out.size)); last = d }
                     out.add(GCell(m))
                 }
-                out as List<GRow>
+                // Ids por dia e por mês (seleção) e posição de cada foto, no mesmo passo.
+                GalleryData(
+                    out, media,
+                    media.groupBy({ dayKey(it.date) }, { it.msgId }),
+                    media.groupBy({ monthOfDay(dayKey(it.date)) }, { it.msgId }),
+                    media.withIndex().associate { it.value.msgId to it.index },
+                )
             }
             if (rowsCache.size > 16) rowsCache.clear()
             rowsCache[rowsKey] = built
         }
     }
-    val rows: List<GRow> = rowsCache[rowsKey]?.also { lastRows[0] = it } ?: lastRows[0]
+    val gallery: GalleryData = rowsCache[rowsKey]?.also { lastRows[0] = it } ?: lastRows[0]
     val mosaic = prefs.galleryMosaic
     // Mosaico: as mesmas células, reagrupadas em linhas justificadas (a pinça muda a densidade, sem sair do modo).
-    val shownRows = remember(rows, mosaic, cols) { if (mosaic) toMosaic(rows, cols) else rows }
-    val months = remember(shownRows) { buildMonths(shownRows) }
-    val media = remember(rows) { rows.filterIsInstance<GCell>().map { it.item } }
-    // Ids por dia e por mês: seleção de "baixar tudo do dia / do mês".
-    val idsByDay = remember(media) { media.groupBy({ dayKey(it.date) }, { it.msgId }) }
-    val idsByMonth = remember(media) { media.groupBy({ monthOfDay(dayKey(it.date)) }, { it.msgId }) }
-    val indexOf = remember(media) { media.withIndex().associate { it.value.msgId to it.index } }
-    val selItems = remember(media, selected) { media.filter { it.msgId in selected } }
+    val built by produceState(galleryLastView, gallery, mosaic, cols) {
+        val data = gallery; val useMosaic = mosaic; val n = cols
+        value = withContext(Dispatchers.Default) {
+            val shown = if (useMosaic) toMosaic(data.rows, n) else data.rows
+            GalleryView(data, shown, buildMonths(shown))
+        }
+        galleryLastView = value
+    }
+    val shownRows = built?.rows ?: emptyList()
+    val months = built?.months ?: emptyList()
+    // Fotos e índices vêm da mesma versão que a grade está mostrando.
+    val shownData = built?.data ?: gallery
+    val media = shownData.media
+    val idsByDay = shownData.idsByDay
+    val idsByMonth = shownData.idsByMonth
+    val indexOf = shownData.indexOf
+    val selItems = remember(media, selected) { selected.mapNotNull { id -> indexOf[id] }.sorted().map { media[it] } }
     val selTotal = remember(selItems) { selItems.sumOf { it.size } }
     val mediaCount = remember(all) { all.count { it.showInGallery && it.folder.isEmpty() } }
     SideEffect { chrome.searchCount = if (query.isBlank()) mediaCount else media.size }
@@ -1682,6 +1741,9 @@ fun GalleryScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs
             )
         },
     ) {
+        // Adianta o caminho das miniaturas logo abaixo (e um pouco acima) da tela, para já chegarem prontas.
+        PrefetchThumbs(gridState, shownRows, vault)
+        val cellW = (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp - 2.dp * (cols - 1)) / cols
         LazyVerticalGrid(
             columns = GridCells.Fixed(cols),
             state = gridState,
@@ -1694,7 +1756,7 @@ fun GalleryScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs
                 Spacer(Modifier.height(if (chrome.dlButton) 68.dp else 4.dp)) // o botão de downloads flutua no canto superior
             }
             if (cat.isEmpty() && query.isBlank()) {
-                item(span = { GridItemSpan(maxLineSpan) }) { CategoryRow(cats, vault) { id -> story = cats.firstOrNull { it.id == id } } }
+                if (prefs.storyCards) item(span = { GridItemSpan(maxLineSpan) }) { CategoryRow(cats, vault) { id -> story = cats.firstOrNull { it.id == id } } }
             } else if (cat.isNotEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1724,6 +1786,7 @@ fun GalleryScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs
                         r.item, vault, r.item.msgId in selected, selecting,
                         onClick = { if (selecting) toggle(r.item.msgId) else viewer = indexOf[r.item.msgId] },
                         onLong = { haptic.performHapticFeedback(HapticFeedbackType.LongPress); toggle(r.item.msgId) },
+                        width = cellW,
                     )
                     is GMosaic -> MosaicRowView(
                         r, vault, { it.msgId in selected }, selecting,
@@ -1735,7 +1798,7 @@ fun GalleryScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs
             if (shownRows.isEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Text(
-                        if (loading) "Carregando…" else "Nenhuma mídia ainda. Toque em Carregar.",
+                        if (loading) tr(R.string.loading) else tr(R.string.no_media_yet_tap_load),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(32.dp),
                     )
@@ -1761,7 +1824,7 @@ fun GalleryScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs
                 totalSize = selTotal,
                 onSimilar = { val ks = selItems.map { similarKey(it) }.toSet(); selected = media.filter { similarKey(it) in ks }.map { it.msgId }.toSet() },
                 onNone = { selected = emptySet() },
-                onVault = { vault.setSecret(selItems, emptyList(), true); selected = emptySet(); Toast.makeText(ctx, tr("Movendo para o Cofre…", "Moving to Vault…"), Toast.LENGTH_SHORT).show() },
+                onVault = { vault.setSecret(selItems, emptyList(), true); selected = emptySet(); Toast.makeText(ctx, tr(R.string.moving_to_vault), Toast.LENGTH_SHORT).show() },
                 onMove = { moving = true },
                 onDelete = { deleting = true },
                 onTag = { tagging = true },
@@ -1799,9 +1862,9 @@ fun GalleryScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs
         }
         GlassAlertDialog(
             onDismissRequest = { albumPicking = false },
-            title = { Text(tr("Mover para álbum", "Move to album")) },
+            title = { Text(tr(R.string.move_to_album)) },
             text = {
-                if (albums.isEmpty()) Text(tr("Nenhum álbum criado ainda.", "No albums yet."))
+                if (albums.isEmpty()) Text(tr(R.string.no_albums_yet))
                 else LazyColumn(Modifier.heightIn(max = 360.dp)) {
                     items(albums, key = { it.first }) { (name, inside) ->
                         Text(
@@ -1813,22 +1876,22 @@ fun GalleryScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { albumPicking = false }) { Text(tr("Cancelar", "Cancel")) } },
+            confirmButton = { TextButton(onClick = { albumPicking = false }) { Text(tr(R.string.cancel)) } },
         )
     }
     if (albumNaming) {
         var nome by remember { mutableStateOf("") }
         GlassAlertDialog(
             onDismissRequest = { albumNaming = false },
-            title = { Text(tr("Criar álbum", "Create album")) },
+            title = { Text(tr(R.string.create_album)) },
             text = {
                 Column {
                     Text(
-                        tr("${selItems.size} item(ns) vão para o novo álbum, que aparece na aba Buscar.", "${selItems.size} item(s) will go into the new album, which shows up in the Search tab."),
+                        tr(R.string.x_item_s_will_go_into, selItems.size),
                         fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(nome, { nome = it }, singleLine = true, label = { Text(tr("Nome do álbum", "Album name")) })
+                    OutlinedTextField(nome, { nome = it }, singleLine = true, label = { Text(tr(R.string.album_name)) })
                 }
             },
             confirmButton = {
@@ -1838,13 +1901,13 @@ fun GalleryScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs
                     selected = emptySet()
                     prefs.createdAlbums = prefs.createdAlbums + albumKey(nome)
                     vault.setOrigin(l, nome)
-                }) { Text(tr("Criar", "Create")) }
+                }) { Text(tr(R.string.create)) }
             },
-            dismissButton = { TextButton(onClick = { albumNaming = false }) { Text(tr("Cancelar", "Cancel")) } },
+            dismissButton = { TextButton(onClick = { albumNaming = false }) { Text(tr(R.string.cancel)) } },
         )
     }
     if (moving) {
-        MoveDialog("Mover ${selItems.size} item(ns) para", allFolderPaths(all), onDismiss = { moving = false }) { dest ->
+        MoveDialog(tr(R.string.move_x_item_s_to, selItems.size), allFolderPaths(all), onDismiss = { moving = false }) { dest ->
             moving = false
             val l = selItems
             selected = emptySet()
@@ -1853,7 +1916,7 @@ fun GalleryScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs
     }
     if (deleting) {
         ConfirmDeleteDialog(
-            if (selItems.size == 1) "1 item" else "${selItems.size} itens",
+            if (selItems.size == 1) tr(R.string.s_1_item) else tr(R.string.x_items, selItems.size),
             onConfirm = { deleting = false; val l = selItems; selected = emptySet(); deleteMany(scope, ctx, vault, l) },
             onDismiss = { deleting = false },
         )
@@ -1923,9 +1986,9 @@ private fun openOrShare(ctx: android.content.Context, f: File, mime: String, sha
     try {
         ctx.startActivity(out)
     } catch (e: android.content.ActivityNotFoundException) {
-        throw IllegalStateException("Nenhum app instalado consegue abrir este tipo de arquivo")
+        throw IllegalStateException(tr(R.string.no_installed_app_can_open_this))
     } catch (e: SecurityException) {
-        throw IllegalStateException("Sem permissão para abrir o arquivo")
+        throw IllegalStateException(tr(R.string.no_permission_to_open_the_file))
     }
 }
 
@@ -1934,7 +1997,7 @@ private fun openOrShare(ctx: android.content.Context, f: File, mime: String, sha
 // ======================================================================
 
 @Composable
-internal fun MediaViewer(items: List<VaultItem>, start: Int, vault: Vault, trash: Boolean = false, onClose: () -> Unit) {
+internal fun MediaViewer(items: List<VaultItem>, start: Int, vault: Vault, trash: Boolean = false, showStrip: Boolean = true, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val pager = rememberPagerState(initialPage = start.coerceIn(0, (items.size - 1).coerceAtLeast(0))) { items.size }
@@ -1988,7 +2051,7 @@ internal fun MediaViewer(items: List<VaultItem>, start: Int, vault: Vault, trash
                 val f = vault.fetch(item)
                 openOrShare(ctx, f, item.mime, share)
             } catch (e: Throwable) {
-                Toast.makeText(ctx, e.message ?: "Erro", Toast.LENGTH_LONG).show()
+                Toast.makeText(ctx, e.message ?: tr(R.string.error), Toast.LENGTH_LONG).show()
             }
             busy = false
         }
@@ -2020,7 +2083,7 @@ internal fun MediaViewer(items: List<VaultItem>, start: Int, vault: Vault, trash
         // No modo leve fica preto liso (sem desfoque).
         val lite = LocalLite.current
         val padTop by animateDpAsState(if (chrome) top + 56.dp else 0.dp, tween(200), label = "gtop")
-        val padBottom by animateDpAsState(if (chrome) bottom + 150.dp else 0.dp, tween(200), label = "gbottom")
+        val padBottom by animateDpAsState(if (chrome) bottom + (if (showStrip) 150.dp else 76.dp) else 0.dp, tween(200), label = "gbottom")
         val infoBackdrop = rememberLayerBackdrop()
         Box(Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize().then(if (lite) Modifier else Modifier.layerBackdrop(infoBackdrop))) {
@@ -2050,7 +2113,7 @@ internal fun MediaViewer(items: List<VaultItem>, start: Int, vault: Vault, trash
             Box(Modifier.fillMaxWidth().padding(top = top).height(56.dp).padding(horizontal = 10.dp)) {
                 val capsule = Modifier.height(44.dp).videoGlass(if (lite) null else infoBackdrop, Pill)
                 Row(capsule.align(Alignment.CenterStart).widthIn(min = 56.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onClose) { Icon(Ic.Back, tr("Voltar", "Back"), tint = Color.White) }
+                    IconButton(onClick = onClose) { Icon(Ic.Back, tr(R.string.back), tint = Color.White) }
                 }
                 Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(fmtLongDay(shownMs), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
@@ -2058,7 +2121,7 @@ internal fun MediaViewer(items: List<VaultItem>, start: Int, vault: Vault, trash
                 }
                 Row(capsule.align(Alignment.CenterEnd).widthIn(min = 56.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                     ViewerDownloadsButton(vault) { showDl = true }
-                    IconButton(enabled = cur != null, onClick = { showInfo = true }) { Icon(Ic.Info, tr("Informações", "Details"), tint = Color.White) }
+                    IconButton(enabled = cur != null, onClick = { showInfo = true }) { Icon(Ic.Info, tr(R.string.details), tint = Color.White) }
                 }
             }
             }
@@ -2066,62 +2129,64 @@ internal fun MediaViewer(items: List<VaultItem>, start: Int, vault: Vault, trash
             AnimatedVisibility(chrome, Modifier.align(Alignment.BottomCenter), enter = fadeIn(), exit = fadeOut()) {
             Column(Modifier.fillMaxWidth().padding(bottom = bottom + 8.dp)) {
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().height(72.dp)) {
-                    val side = ((maxWidth - 48.dp) / 2).coerceAtLeast(0.dp)
-                    LazyRow(
-                        state = strip,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(horizontal = side),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        itemsIndexed(items) { i, m ->
-                            val shape = RoundedCornerShape(6.dp)
-                            // Sem borda, cor ou escurecimento: só a escala. Ela depende da distância até o centro da fileira,
-                            // então cresce e diminui de forma contínua enquanto a fileira rola (lido na fase de desenho, sem recompor).
-                            Thumb(
-                                m, vault,
-                                Modifier.size(48.dp)
-                                    .graphicsLayer {
-                                        val info = strip.layoutInfo
-                                        val ii = info.visibleItemsInfo.firstOrNull { x -> x.index == i }
-                                        if (ii != null) {
-                                            val c = (info.viewportStartOffset + info.viewportEndOffset) / 2f
-                                            val d = Math.abs(ii.offset + ii.size / 2f - c)
-                                            val t = (1f - d / (ii.size * 1.2f)).coerceIn(0f, 1f)
-                                            val sc = 1f + 0.3f * t
-                                            scaleX = sc
-                                            scaleY = sc
+                if (showStrip) {
+                    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth().height(72.dp)) {
+                        val side = ((maxWidth - 48.dp) / 2).coerceAtLeast(0.dp)
+                        LazyRow(
+                            state = strip,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = side),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            itemsIndexed(items) { i, m ->
+                                val shape = RoundedCornerShape(6.dp)
+                                // Sem borda, cor ou escurecimento: só a escala. Ela depende da distância até o centro da fileira,
+                                // então cresce e diminui de forma contínua enquanto a fileira rola (lido na fase de desenho, sem recompor).
+                                Thumb(
+                                    m, vault,
+                                    Modifier.size(48.dp)
+                                        .graphicsLayer {
+                                            val info = strip.layoutInfo
+                                            val ii = info.visibleItemsInfo.firstOrNull { x -> x.index == i }
+                                            if (ii != null) {
+                                                val c = (info.viewportStartOffset + info.viewportEndOffset) / 2f
+                                                val d = Math.abs(ii.offset + ii.size / 2f - c)
+                                                val t = (1f - d / (ii.size * 1.2f)).coerceIn(0f, 1f)
+                                                val sc = 1f + 0.3f * t
+                                                scaleX = sc
+                                                scaleY = sc
+                                            }
                                         }
-                                    }
-                                    .clip(shape)
-                                    .clickable { scope.launch { pager.scrollToPage(i) } },
-                            )
+                                        .clip(shape)
+                                        .clickable { scope.launch { pager.scrollToPage(i) } },
+                                )
+                            }
                         }
                     }
+                    Spacer(Modifier.height(14.dp)) // respiro entre as miniaturas e os botões
                 }
-                Spacer(Modifier.height(14.dp)) // respiro entre as miniaturas e os botões
                 // Ações em cápsula segmentada: pontas bem arredondadas e cantos internos pequenos, com um vão fino entre elas.
                 val fav = cur?.fav == true
                 val canAct = cur != null && !busy
                 ViewerActionBar(
                     if (lite) null else infoBackdrop,
                     if (trash) listOf(
-                        ViewerAct(Ic.History, tr("Restaurar", "Restore"), canAct) { cur?.let { vault.restoreFromTrash(listOf(it)) } },
-                        ViewerAct(Ic.Delete, tr("Excluir de vez", "Delete permanently"), canAct) { confirm = true },
+                        ViewerAct(Ic.History, tr(R.string.restore), canAct) { cur?.let { vault.restoreFromTrash(listOf(it)) } },
+                        ViewerAct(Ic.Delete, tr(R.string.delete_permanently), canAct) { confirm = true },
                     ) else listOf(
-                        ViewerAct(Ic.Share, tr("Compartilhar", "Share"), canAct) { cur?.let { launchExternal(it, true) } },
-                        ViewerAct(Ic.Download, tr("Baixar", "Download"), canAct) {
+                        ViewerAct(Ic.Share, tr(R.string.share), canAct) { cur?.let { launchExternal(it, true) } },
+                        ViewerAct(Ic.Download, tr(R.string.download), canAct) {
                             cur?.let { m ->
-                                Toast.makeText(ctx, tr("Baixando… acompanhe no botão de downloads", "Downloading… follow it in the downloads button"), Toast.LENGTH_SHORT).show()
+                                Toast.makeText(ctx, tr(R.string.downloading_follow_it_in_the_downloads), Toast.LENGTH_SHORT).show()
                                 vault.downloadToDevice(listOf(m))
                             }
                         },
-                        ViewerAct(if (fav) Ic.Heart else Ic.HeartOutline, if (fav) tr("Remover dos favoritos", "Unfavorite") else tr("Favoritar", "Favorite"), canAct, if (fav) Color(0xFFFF6B8A) else Color.White) {
-                            cur?.let { m -> scope.launch { try { vault.setFav(m, !m.fav) } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr("Erro", "Error"), Toast.LENGTH_LONG).show() } } }
+                        ViewerAct(if (fav) Ic.Heart else Ic.HeartOutline, if (fav) tr(R.string.unfavorite) else tr(R.string.favorite_2), canAct, if (fav) Color(0xFFFF6B8A) else Color.White) {
+                            cur?.let { m -> scope.launch { try { vault.setFav(m, !m.fav) } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr(R.string.error), Toast.LENGTH_LONG).show() } } }
                         },
-                        ViewerAct(Ic.OpenNew, tr("Abrir em outro app", "Open in another app"), canAct) { cur?.let { launchExternal(it, false) } },
-                        ViewerAct(Ic.Delete, tr("Excluir", "Delete"), canAct) { confirm = true },
+                        ViewerAct(Ic.OpenNew, tr(R.string.open_in_another_app), canAct) { cur?.let { launchExternal(it, false) } },
+                        ViewerAct(Ic.Delete, tr(R.string.delete), canAct) { confirm = true },
                     ),
                 )
             }
@@ -2143,7 +2208,7 @@ internal fun MediaViewer(items: List<VaultItem>, start: Int, vault: Vault, trash
                 confirm = false
                 scope.launch {
                     try { if (trash) vault.deleteForever(listOf(del)) else vault.moveToTrash(listOf(del)) }
-                    catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr("Erro ao excluir", "Error deleting"), Toast.LENGTH_LONG).show() }
+                    catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr(R.string.error_deleting), Toast.LENGTH_LONG).show() }
                 }
             },
             onDismiss = { confirm = false },
@@ -2235,17 +2300,19 @@ private fun ViewerPage(item: VaultItem, vault: Vault, active: Boolean, hold: Boo
 /** Vídeo dentro do slide: começa sozinho e é liberado quando a página deixa de ser a atual. */
 @Composable
 private fun InlineVideo(item: VaultItem, vault: Vault, thumb: String?, hold: Boolean, chrome: Boolean, controlsBottom: Dp, onTap: () -> Unit) {
-    val result by produceState<Result<File>?>(null, item.msgId) { value = runCatching { vault.fullFile(item) } }
+    val stream = rememberStreamUri(item)
+    val result by produceState<Result<File>?>(null, item.msgId) { if (stream == null) value = runCatching { vault.fullFile(item) } }
     var rendered by remember { mutableStateOf(false) }
     var playErr by remember { mutableStateOf<String?>(null) }
     val dl by produceState(0f, item.fileId) { vault.fileProgress(item.fileId, item.size).collect { value = it } }
     val f = result?.getOrNull()
-    val error = playErr ?: result?.exceptionOrNull()?.let { it.message ?: "Não foi possível abrir o vídeo" }
+    val error = playErr ?: result?.exceptionOrNull()?.let { it.message ?: tr(R.string.couldn_t_open_the_video) }
     // Vídeo que já está no aparelho abre em instantes: o anel de "Baixando/Preparando" só aparece se a espera passar de ~0,5 s.
     val showRing by produceState(false, item.msgId) { kotlinx.coroutines.delay(500); value = true }
     Box(Modifier.fillMaxSize()) {
-        if (f != null) VideoPlayback(
-            Uri.fromFile(f), item.date * 1000L, 0.dp, controlsBottom, onClose = {}, onRendered = { rendered = true }, onError = { playErr = it },
+        val src = stream ?: f?.let { Uri.fromFile(it) }
+        if (src != null) VideoPlayback(
+            src, item.date * 1000L, 0.dp, controlsBottom, onClose = {}, onRendered = { rendered = true }, onError = { playErr = it },
             actions = {}, embedded = true, chrome = chrome, hold = hold, onTap = onTap,
         )
         if (!rendered || error != null) {
@@ -2253,8 +2320,8 @@ private fun InlineVideo(item: VaultItem, vault: Vault, thumb: String?, hold: Boo
             when {
                 error != null -> Text(error, color = Color.White, modifier = Modifier.align(Alignment.Center).padding(32.dp))
                 !showRing -> {}
-                f == null -> DownloadRing(dl, "Baixando do Telegram…", Modifier.align(Alignment.Center))
-                else -> DownloadRing(null, "Preparando vídeo…", Modifier.align(Alignment.Center))
+                src == null -> DownloadRing(dl, tr(R.string.downloading_from_telegram), Modifier.align(Alignment.Center))
+                else -> DownloadRing(null, tr(R.string.preparing_video), Modifier.align(Alignment.Center))
             }
         }
     }
@@ -2305,12 +2372,15 @@ private fun StoryViewer(
             }
         }
     }
+    val streaming = (ctx.applicationContext as VaultApp).prefs.streamMedia
     // Deixa as próximas fotos prontas para a troca não mostrar tela vazia.
     LaunchedEffect(cardId, index) {
-        for (k in 1..2) {
-            val x = items.getOrNull(index + k) ?: continue
-            runCatching { vault.thumbPath(x) }
-            if (k == 1 && (!x.isVideo || x.size < 30_000_000L)) runCatching { vault.fullFile(x) }
+        val ahead = listOfNotNull(items.getOrNull(index + 1), items.getOrNull(index + 2))
+        coroutineScope { ahead.forEach { x -> launch { runCatching { vault.thumbPath(x) } } } }
+        // Um download por vez: o viewSem tem 2 vagas e uma precisa sobrar para a foto que está na tela.
+        ahead.forEachIndexed { k, x ->
+            // Vídeo: só o próximo, se for pequeno e sem transmissão instantânea.
+            if (!x.isVideo || (k == 0 && x.size < 30_000_000L && !streaming)) runCatching { vault.fullFile(x) }
         }
     }
 
@@ -2335,7 +2405,7 @@ private fun StoryViewer(
                     onProgress = { f -> scope.launch { prog.snapTo(f) } },
                     onEnd = { if (index < n - 1) index++ else paused = true },
                 )
-            } else StoryPage(cur, vault) { loaded[cur.msgId] = true }
+            } else key(cur.msgId) { StoryPage(cur, vault) { loaded[cur.msgId] = true } }   // sem key, a foto anterior ficava por cima da nova
             }
             // Gestos: toque (esquerda volta, resto avança) e segurar para pausar. Fica por baixo dos botões do topo.
             Box(
@@ -2356,10 +2426,14 @@ private fun StoryViewer(
             Column(Modifier.fillMaxWidth().padding(top = top + 8.dp, start = 10.dp, end = 10.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     repeat(n) { i ->
-                        Box(Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.3f))) {
-                            val f = if (i < index) 1f else if (i == index) prog.value else 0f
-                            Box(Modifier.fillMaxHeight().fillMaxWidth(f).background(Color.White))
-                        }
+                        // O andamento é lido só no desenho: a animação repinta a barrinha sem recompor a tela.
+                        Box(
+                            Modifier.weight(1f).height(3.dp).clip(RoundedCornerShape(2.dp)).background(Color.White.copy(alpha = 0.3f))
+                                .drawBehind {
+                                    val f = if (i < index) 1f else if (i == index) prog.value else 0f
+                                    if (f > 0f) drawRect(Color.White, size = size.copy(width = size.width * f))
+                                },
+                        )
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -2367,7 +2441,7 @@ private fun StoryViewer(
                     Box(
                         Modifier.size(42.dp).videoGlass(gb, CircleShape).clickable(onClick = onClose),
                         contentAlignment = Alignment.Center,
-                    ) { Icon(Ic.Back, tr("Voltar", "Back"), tint = Color.White, modifier = Modifier.size(22.dp)) }
+                    ) { Icon(Ic.Back, tr(R.string.back), tint = Color.White, modifier = Modifier.size(22.dp)) }
                     Column(Modifier.weight(1f).padding(horizontal = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(title, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(subtitle, color = Color.White.copy(alpha = 0.75f), fontSize = 13.sp, maxLines = 1)
@@ -2379,7 +2453,7 @@ private fun StoryViewer(
                             paused = !paused
                         },
                         contentAlignment = Alignment.Center,
-                    ) { Icon(if (paused) Ic.Play else Ic.Pause, if (paused) tr("Reproduzir", "Play") else tr("Pausar", "Pause"), tint = Color.White, modifier = Modifier.size(22.dp)) }
+                    ) { Icon(if (paused) Ic.Play else Ic.Pause, if (paused) tr(R.string.play) else tr(R.string.pause), tint = Color.White, modifier = Modifier.size(22.dp)) }
                 }
             }
             // Embaixo: compartilhar e favoritar, com o contador.
@@ -2396,14 +2470,14 @@ private fun StoryViewer(
                                 val item = live
                                 scope.launch {
                                     try { openOrShare(ctx, vault.fetch(item), item.mime, true) }
-                                    catch (e: Throwable) { Toast.makeText(ctx, e.message ?: "Erro", Toast.LENGTH_LONG).show() }
+                                    catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr(R.string.error), Toast.LENGTH_LONG).show() }
                                     sharing = false
                                 }
                             },
                         contentAlignment = Alignment.Center,
                     ) {
                         if (sharing) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
-                        else Icon(Ic.Share, tr("Compartilhar", "Share"), tint = Color.White, modifier = Modifier.size(22.dp))
+                        else Icon(Ic.Share, tr(R.string.share), tint = Color.White, modifier = Modifier.size(22.dp))
                     }
                     Box(
                         Modifier.size(42.dp).videoGlass(gb, CircleShape)
@@ -2411,13 +2485,13 @@ private fun StoryViewer(
                                 val item = live
                                 scope.launch {
                                     try { vault.setFav(item, !item.fav) }
-                                    catch (e: Throwable) { Toast.makeText(ctx, e.message ?: "Erro", Toast.LENGTH_LONG).show() }
+                                    catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr(R.string.error), Toast.LENGTH_LONG).show() }
                                 }
                             },
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            if (live.fav) Ic.Heart else Ic.HeartOutline, if (live.fav) tr("Remover dos favoritos", "Unfavorite") else tr("Favoritar", "Favorite"),
+                            if (live.fav) Ic.Heart else Ic.HeartOutline, if (live.fav) tr(R.string.unfavorite) else tr(R.string.favorite_2),
                             tint = if (live.fav) Color(0xFFFF6B8A) else Color.White, modifier = Modifier.size(22.dp),
                         )
                     }
@@ -2439,7 +2513,8 @@ private fun StoryVideo(item: VaultItem, vault: Vault, playing: Boolean, onProgre
     val thumb by produceState<String?>(thumbPaths["${item.msgId}:${item.thumbFileId}"], item.msgId) {
         value = runCatching { vault.thumbPath(item) }.getOrNull()
     }
-    val result by produceState<Result<File>?>(null, item.msgId) { value = runCatching { vault.fullFile(item) } }
+    val stream = rememberStreamUri(item)
+    val result by produceState<Result<File>?>(null, item.msgId) { if (stream == null) value = runCatching { vault.fullFile(item) } }
     var rendered by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     val progress by rememberUpdatedState(onProgress)
@@ -2462,14 +2537,15 @@ private fun StoryVideo(item: VaultItem, vault: Vault, playing: Boolean, onProgre
             owner.lifecycle.addObserver(obs)
             onDispose { owner.lifecycle.removeObserver(obs) }
         }
-        if (f != null && resumed) {
-            val player = remember(f) {
-                ExoPlayer.Builder(ctx).build().apply {
+        val src = stream ?: f?.let { Uri.fromFile(it) }
+        if (src != null && resumed) {
+            val player = remember(src) {
+                playerBuilder(ctx).build().apply {
                     addListener(object : androidx.media3.common.Player.Listener {
                         override fun onRenderedFirstFrame() { rendered = true }
                         override fun onPlayerError(error: androidx.media3.common.PlaybackException) { failed = true }
                     })
-                    setMediaItem(MediaItem.fromUri(Uri.fromFile(f)))
+                    setMediaItem(MediaItem.fromUri(src))
                     prepare()
                 }
             }
@@ -2492,11 +2568,11 @@ private fun StoryVideo(item: VaultItem, vault: Vault, playing: Boolean, onProgre
                     delay(50)
                 }
             }
-            AndroidView(factory = { c -> PlayerView(c).apply { this.player = player; useController = false } }, modifier = Modifier.fillMaxSize(), update = { it.player = player })
+            AndroidView(factory = { c -> (android.view.LayoutInflater.from(c).inflate(R.layout.player_texture, null) as PlayerView).apply { this.player = player; plainSubtitles() } }, modifier = Modifier.fillMaxSize(), update = { it.player = player })
         }
         val t = thumb
         if (!rendered && t != null) AsyncImage(File(t), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-        if (failed || result?.isFailure == true) Text(tr("Não foi possível reproduzir este vídeo", "Couldn't play this video"), color = Color.White)
+        if (failed || result?.isFailure == true) Text(tr(R.string.couldn_t_play_this_video), color = Color.White)
         else if (!rendered) CircularProgressIndicator(Modifier.size(32.dp), color = Color.White, strokeWidth = 3.dp)
     }
 }
@@ -2586,22 +2662,22 @@ private fun InfoSheet(item0: VaultItem, meta: ImgMeta?, vault: Vault, onDismiss:
                     val q = Uri.parse("geo:${item.geo}?q=${item.geo}")
                     runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, q).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
                         .onFailure { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/maps/search/?api=1&query=${item.geo}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
-                }) { Text(tr("Abrir no mapa", "Open map")) }
+                }) { Text(tr(R.string.open_map)) }
             }
         }
         InfoCard {
             Text(item.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
             InfoLine("Heaven Cloud" + if (item.folder.isNotEmpty()) "  ·  " + item.folder.trim('/') else "")
-            if (item.origin.isNotBlank()) InfoChip(tr("De ${item.origin}", "From ${item.origin}"))
-            InfoLine(tr("Enviada em ", "Uploaded ") + fmtFullDateTime(item.sentAt * 1000L))
+            if (item.origin.isNotBlank()) InfoChip(tr(R.string.from_x, item.origin))
+            InfoLine(tr(R.string.uploaded) + fmtFullDateTime(item.sentAt * 1000L))
         }
         InfoCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(tr("Etiquetas", "Tags"), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                if (canTag) TextButton(onClick = { tagging = true }) { Text(tr("Editar", "Edit")) }
+                Text(tr(R.string.tags), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                if (canTag) TextButton(onClick = { tagging = true }) { Text(tr(R.string.edit)) }
             }
             val ls = splitLabels(item.labels)
-            if (ls.isEmpty()) InfoLine(tr("Nenhuma etiqueta ainda.", "No tags yet."))
+            if (ls.isEmpty()) InfoLine(tr(R.string.no_tags_yet))
             else androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 ls.forEach { t -> AssistChip(onClick = { if (canTag) tagging = true }, label = { Text(t) }) }
             }
@@ -2628,21 +2704,21 @@ private fun TagSheet(items: List<VaultItem>, vault: Vault, onDismiss: () -> Unit
     fun add(t: String) { val v = t.trim().lowercase().replace(",", " ").trim(); if (v.isNotEmpty() && v !in tags) tags = tags + v; text = "" }
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp).padding(bottom = 32.dp)) {
-            Text(if (single) "Etiquetas" else "Etiquetar ${items.size} itens", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
-            if (!single) Text("As etiquetas abaixo serão acrescentadas às que cada item já tem.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (single) tr(R.string.tags) else tr(R.string.tag_x_items, items.size), fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+            if (!single) Text(tr(R.string.the_tags_below_will_be_added), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(10.dp))
             if (tags.isNotEmpty()) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    tags.forEach { t -> InputChip(selected = true, onClick = { tags = tags - t }, label = { Text(t) }, trailingIcon = { Icon(Ic.Close, "Remover", Modifier.size(16.dp)) }) }
+                    tags.forEach { t -> InputChip(selected = true, onClick = { tags = tags - t }, label = { Text(t) }, trailingIcon = { Icon(Ic.Close, tr(R.string.remove_2), Modifier.size(16.dp)) }) }
                 }
                 Spacer(Modifier.height(10.dp))
             }
             OutlinedTextField(
                 text, { text = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                label = { Text(tr("Nova etiqueta (personagem, roupa, tema…)", "New tag (character, outfit, theme…)")) },
+                label = { Text(tr(R.string.new_tag_character_outfit_theme)) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { add(text) }),
-                trailingIcon = { if (text.isNotBlank()) TextButton(onClick = { add(text) }) { Text("Add") } },
+                trailingIcon = { if (text.isNotBlank()) TextButton(onClick = { add(text) }) { Text(tr(R.string.add)) } },
             )
             Spacer(Modifier.height(18.dp))
             Button(
@@ -2656,11 +2732,11 @@ private fun TagSheet(items: List<VaultItem>, vault: Vault, onDismiss: () -> Unit
                             val merged = if (single) tags else (splitLabels(it.labels) + tags).distinct()
                             try { vault.setLabels(it, merged) } catch (_: Throwable) { failed++ }
                         }
-                        if (failed > 0) Toast.makeText(ctx, "$failed item(ns) não puderam ser etiquetados", Toast.LENGTH_LONG).show()
+                        if (failed > 0) Toast.makeText(ctx, tr(R.string.x_item_s_couldn_t_be_2, failed), Toast.LENGTH_LONG).show()
                         onDismiss()
                     }
                 },
-            ) { Text(if (saving) "Salvando…" else "Salvar") }
+            ) { Text(if (saving) tr(R.string.saving) else tr(R.string.save)) }
         }
     }
 }
@@ -2745,113 +2821,6 @@ private fun ZoomBox(
     }
 }
 
-@Composable
-private fun VideoPlayerDialog(item: VaultItem, vault: Vault, onClose: () -> Unit) {
-    val lite = LocalLite.current
-    val result by produceState<Result<File>?>(null, item.msgId) { value = runCatching { vault.fullFile(item) } }
-    var playErr by remember { mutableStateOf<String?>(null) }
-    var rendered by remember(item.msgId) { mutableStateOf(false) }
-    val dl by produceState(0f, item.fileId) { vault.fileProgress(item.fileId, item.size).collect { value = it } }
-    // Vídeo já no aparelho: não mostra o anel de "Baixando" nos primeiros ~0,5 s.
-    val showRing by produceState(false, item.msgId) { kotlinx.coroutines.delay(500); value = true }
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var confirmDel by remember { mutableStateOf(false) }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            val r = result
-            val f = r?.getOrNull()
-            if (f != null) {
-                VideoPlayback(
-                    Uri.fromFile(f), item.date * 1000L, top, bottom, onClose, onRendered = { rendered = true }, onError = { playErr = it },
-                    actions = { onMenu -> VideoActions(item, vault, onDelete = { confirmDel = true }, onMenu = onMenu) },
-                )
-            }
-            // Baixando / preparando: fundo desfocado com a capa do vídeo (em vez de tela preta) e o anel de progresso.
-            val ready = f != null && rendered && playErr == null
-            AnimatedVisibility(!ready, enter = fadeIn(tween(150)), exit = fadeOut(tween(350))) {
-                Box(Modifier.fillMaxSize().background(Color.Black)) {
-                    // Sempre desfocado (no modo leve também): é só uma imagem, não custa bateria.
-                    ViewerBlurBackdrop(item, vault)
-                    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)))
-                    when {
-                        playErr != null -> Text(playErr!!, color = Color.White, modifier = Modifier.align(Alignment.Center).padding(32.dp))
-                        !showRing && playErr == null -> {}
-                        r == null -> DownloadRing(
-                            dl,
-                            "Baixando do Telegram…" + if (item.size > 0 && dl > 0f) "\n${fmtSize((item.size * dl).toLong())} de ${fmtSize(item.size)}" else "",
-                            Modifier.align(Alignment.Center),
-                        )
-                        f != null -> DownloadRing(null, "Preparando vídeo…", Modifier.align(Alignment.Center))
-                        else -> Text(r?.exceptionOrNull()?.message ?: "Não foi possível abrir o vídeo", color = Color.White, modifier = Modifier.align(Alignment.Center).padding(32.dp))
-                    }
-                    IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopStart).padding(top = top, start = 4.dp)) {
-                        Icon(Ic.Back, null, tint = Color.White)
-                    }
-                    Text(
-                        fmtLongDay(item.date * 1000L) + "  ·  " + fmtTime(item.date * 1000L), color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp,
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = top + 16.dp),
-                    )
-                    // Mesmas ações do visualizador, também enquanto baixa/prepara.
-                    VideoActions(item, vault, onDelete = { confirmDel = true }, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottom + 12.dp))
-                }
-            }
-            if (confirmDel) {
-                ConfirmDeleteDialog(
-                    "\"${item.name}\"",
-                    onConfirm = {
-                        confirmDel = false
-                        scope.launch {
-                            try { vault.moveToTrash(listOf(item)); onClose() }
-                            catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr("Erro ao excluir", "Error deleting"), Toast.LENGTH_LONG).show() }
-                        }
-                    },
-                    onDismiss = { confirmDel = false },
-                )
-            }
-        }
-    }
-}
-
-/** Ações fixas na tela (baixar, favoritar, compartilhar, abrir, excluir), como no visualizador de fotos. */
-@Composable
-private fun VideoActions(item: VaultItem, vault: Vault, onDelete: () -> Unit, modifier: Modifier = Modifier, onMenu: (Boolean) -> Unit = {}) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val all by vault.items.collectAsState()
-    val live = remember(all, item.msgId) { all.firstOrNull { it.msgId == item.msgId } } ?: item
-    var busy by remember { mutableStateOf(false) }
-    fun external(share: Boolean) {
-        busy = true
-        scope.launch {
-            try {
-                val f = vault.fetch(live)
-                openOrShare(ctx, f, live.mime, share)
-            } catch (e: Throwable) {
-                Toast.makeText(ctx, e.message ?: "Erro", Toast.LENGTH_LONG).show()
-            }
-            busy = false
-        }
-    }
-    val glassBackdrop = LocalGlassBackdrop.current
-    Box(modifier.fillMaxWidth().height(56.dp), contentAlignment = Alignment.Center) {
-    Row(Modifier.height(48.dp).videoGlass(glassBackdrop, Pill).padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(enabled = !busy, onClick = {
-            Toast.makeText(ctx, "Baixando… acompanhe no botão de downloads", Toast.LENGTH_SHORT).show()
-            vault.downloadToDevice(listOf(live))
-        }) { Icon(Ic.Download, "Salvar no aparelho", tint = Color.White) }
-        IconButton(enabled = !busy, onClick = {
-            scope.launch { try { vault.setFav(live, !live.fav) } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: "Erro", Toast.LENGTH_LONG).show() } }
-        }) { Icon(if (live.fav) Ic.Heart else Ic.HeartOutline, if (live.fav) "Remover dos favoritos" else tr("Favoritar", "Favorite"), tint = if (live.fav) Color(0xFFFF6B8A) else Color.White) }
-        IconButton(enabled = !busy, onClick = onDelete) { Icon(Ic.Delete, tr("Excluir", "Delete"), tint = Color.White) }
-        IconButton(enabled = !busy, onClick = { external(true) }) { Icon(Ic.Share, tr("Compartilhar", "Share"), tint = Color.White) }
-        IconButton(enabled = !busy, onClick = { external(false) }) { Icon(Ic.OpenNew, "Abrir em outro app", tint = Color.White) }
-    }
-    }
-}
-
 private fun fmtClock(ms: Long): String {
     val s = (ms / 1000).coerceAtLeast(0)
     val h = s / 3600
@@ -2875,10 +2844,12 @@ private fun VideoPlayback(
     var buffering by remember { mutableStateOf(true) }
     var ended by remember { mutableStateOf(false) }
     val player = remember(src) {
-        ExoPlayer.Builder(ctx).build().apply {
+        playerBuilder(ctx).build().apply {
             addListener(object : androidx.media3.common.Player.Listener {
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                    onError(error.message ?: "Não foi possível reproduzir este vídeo")
+                    // Mostra também o motivo exato (código e causa), para saber por que um arquivo não abre.
+                    val why = generateSequence(error.cause) { it.cause }.joinToString("\n") { it.javaClass.name + (it.message?.let { m -> ": $m" } ?: "") }
+                    onError((error.message ?: tr(R.string.couldn_t_play_this_video)) + "\n\n" + error.errorCodeName + if (why.isBlank()) "" else "\n" + why.take(600))
                 }
                 override fun onRenderedFirstFrame() { onRendered() }
                 // "Tocando" = o usuário quer reproduzir (inclui carregando); no fim do vídeo volta a mostrar ▶.
@@ -2975,7 +2946,7 @@ private fun VideoPlayback(
         val barBackdrop = rememberLayerBackdrop()
         ZoomBox(Modifier.fillMaxSize().then(if (lite) Modifier else Modifier.layerBackdrop(barBackdrop)), onTap = { if (embedded) { onTap(); controls = true } else controls = !controls; touch++ }, onDoubleTapAt = onDouble) {
             AndroidView(
-                factory = { c -> (android.view.LayoutInflater.from(c).inflate(R.layout.player_texture, null) as PlayerView).apply { this.player = player } },
+                factory = { c -> (android.view.LayoutInflater.from(c).inflate(R.layout.player_texture, null) as PlayerView).apply { this.player = player; plainSubtitles() } },
                 modifier = Modifier.fillMaxSize(),
             )
         }
@@ -3023,7 +2994,7 @@ private fun VideoPlayback(
                     // ⏸  0:06  [━━━━──────]  -0:08  1×  🔊
                     VideoBarCapsule(if (lite) null else barBackdrop) {
                         IconButton(onClick = { togglePlay() }) {
-                            Icon(if (isPlaying) Ic.Pause else Ic.Play, if (isPlaying) tr("Pausar", "Pause") else tr("Reproduzir", "Play"), tint = Color.White, modifier = Modifier.size(24.dp))
+                            Icon(if (isPlaying) Ic.Pause else Ic.Play, if (isPlaying) tr(R.string.pause) else tr(R.string.play), tint = Color.White, modifier = Modifier.size(24.dp))
                         }
                         Text(fmtBarClock(shown), color = Color.White, fontSize = 14.sp, maxLines = 1)
                         VideoSeekBar(
@@ -3051,6 +3022,7 @@ private fun VideoPlayback(
                             modifier = Modifier.weight(1f).padding(horizontal = 6.dp),
                         )
                         Text(if (dur > 0) "-" + fmtBarClock(dur - shown) else "--:--", color = Color.White, fontSize = 14.sp, maxLines = 1)
+                        TracksButton(player) { menuOpen = it; touch++ }
                         Box(
                             Modifier.padding(start = 6.dp).size(40.dp).clip(CircleShape).clickable {
                                 speed = when (speed) { 1f -> 1.5f; 1.5f -> 2f; 2f -> 0.5f; else -> 1f }
@@ -3065,7 +3037,7 @@ private fun VideoPlayback(
                             )
                         }
                         IconButton(onClick = { muted = !muted; player.volume = if (muted) 0f else 1f; touch++ }) {
-                            Icon(if (muted) Ic.VolumeOff else Ic.VolumeUp, if (muted) tr("Ativar som", "Unmute") else tr("Silenciar", "Mute"), tint = Color.White, modifier = Modifier.size(21.dp))
+                            Icon(if (muted) Ic.VolumeOff else Ic.VolumeUp, if (muted) tr(R.string.unmute) else tr(R.string.mute), tint = Color.White, modifier = Modifier.size(21.dp))
                         }
                     }
                 }
@@ -3075,6 +3047,72 @@ private fun VideoPlayback(
                         fmtClock(t), color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.align(Alignment.Center).offset(y = (-96).dp).clip(RoundedCornerShape(18.dp)).background(Color.Black.copy(alpha = 0.5f)).padding(horizontal = 22.dp, vertical = 10.dp),
                     )
+                }
+            }
+        }
+    }
+}
+
+/** Legenda sem a caixa preta: texto branco com contorno. */
+private fun PlayerView.plainSubtitles() {
+    val view = subtitleView ?: return
+    view.setApplyEmbeddedStyles(false)
+    view.setStyle(
+        androidx.media3.ui.CaptionStyleCompat(
+            android.graphics.Color.WHITE, android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT,
+            androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE, android.graphics.Color.BLACK, null,
+        )
+    )
+}
+
+/** Botão de áudio e legenda: só aparece quando o vídeo tem mais de um áudio ou alguma legenda. */
+@Composable
+private fun TracksButton(player: ExoPlayer, onMenu: (Boolean) -> Unit) {
+    var tracks by remember(player) { mutableStateOf(player.currentTracks) }
+    DisposableEffect(player) {
+        val listener = object : androidx.media3.common.Player.Listener {
+            override fun onTracksChanged(t: androidx.media3.common.Tracks) { tracks = t }
+        }
+        player.addListener(listener)
+        tracks = player.currentTracks
+        onDispose { player.removeListener(listener) }
+    }
+    val audios = tracks.groups.filter { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO && it.isSupported }
+    val texts = tracks.groups.filter { it.type == androidx.media3.common.C.TRACK_TYPE_TEXT && it.isSupported }
+    if (audios.size < 2 && texts.isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    fun show(v: Boolean) { open = v; onMenu(v) }
+    fun name(g: androidx.media3.common.Tracks.Group, i: Int): String {
+        val f = g.getTrackFormat(0)
+        val lang = f.language?.takeIf { it != "und" }?.let { java.util.Locale.forLanguageTag(it).displayLanguage }
+        return listOfNotNull(lang, f.label).distinct().joinToString(" · ").ifBlank { "${i + 1}" }
+    }
+    fun pick(type: Int, g: androidx.media3.common.Tracks.Group?) {
+        val b = player.trackSelectionParameters.buildUpon().clearOverridesOfType(type).setTrackTypeDisabled(type, g == null)
+        if (g != null) b.setOverrideForType(androidx.media3.common.TrackSelectionOverride(g.mediaTrackGroup, 0))
+        player.trackSelectionParameters = b.build()
+        show(false)
+    }
+    Box {
+        Box(Modifier.size(40.dp).clip(CircleShape).clickable { show(true) }, contentAlignment = Alignment.Center) {
+            Text("CC", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+        // Deslocamento grande de propósito: não cabendo, o menu encosta na borda direita da tela.
+        DropdownMenu(expanded = open, onDismissRequest = { show(false) }, offset = androidx.compose.ui.unit.DpOffset(600.dp, 0.dp)) {
+            if (audios.size > 1) {
+                Text(tr(R.string.audio), fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                audios.forEachIndexed { i, g ->
+                    DropdownMenuItem(text = { Text((if (g.isSelected) "✓ " else "") + name(g, i)) }, onClick = { pick(androidx.media3.common.C.TRACK_TYPE_AUDIO, g) })
+                }
+            }
+            if (texts.isNotEmpty()) {
+                Text(tr(R.string.subtitles), fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                DropdownMenuItem(
+                    text = { Text((if (texts.none { it.isSelected }) "✓ " else "") + tr(R.string.off)) },
+                    onClick = { pick(androidx.media3.common.C.TRACK_TYPE_TEXT, null) },
+                )
+                texts.forEachIndexed { i, g ->
+                    DropdownMenuItem(text = { Text((if (g.isSelected) "✓ " else "") + name(g, i)) }, onClick = { pick(androidx.media3.common.C.TRACK_TYPE_TEXT, g) })
                 }
             }
         }
@@ -3201,7 +3239,10 @@ private fun DownloadRing(progress: Float?, label: String, modifier: Modifier = M
 /** Quantos arquivos recentes aparecem na tela inicial de Arquivos antes do tr("Ver tudo", "See all"). */
 private const val RECENT_FILES = 6
 
-private enum class SortBy(val label: String) { Date("Data"), Name("Nome"), Size("Tamanho"), Type("Tipo"), Shuffle("Embaralhado") }
+private enum class SortBy {
+    Date, Name, Size, Type, Shuffle;
+    val label: String get() = when (this) { Date -> tr(R.string.date); Name -> tr(R.string.name); Size -> tr(R.string.size); Type -> tr(R.string.type); Shuffle -> tr(R.string.shuffled) }
+}
 
 private class FolderEntry(val name: String, var count: Int = 0, var date: Int = 0, var size: Long = 0L, val path: String = "") {
     /** Filhos diretos (arquivos soltos nesta pasta + subpastas). Data e tamanho continuam somando tudo. */
@@ -3231,14 +3272,14 @@ private fun similarKey(f: VaultItem): String = f.name.substringAfterLast('.', ""
 private fun fileKind(f: VaultItem): String {
     val ext = f.name.substringAfterLast('.', "").lowercase()
     return when {
-        f.isVideo -> "Vídeo"
-        f.isImage -> "Imagem"
-        ext in setOf("zip", "rar", "7z", "tar", "gz") -> "Compactado"
-        ext in setOf("xls", "xlsx", "csv", "ods") -> "Planilha"
-        ext in setOf("mp3", "m4a", "wav", "flac", "ogg", "aac") || f.mime.startsWith("audio/") -> "Áudio"
-        ext in setOf("pdf", "doc", "docx", "txt", "odt", "rtf", "ppt", "pptx") -> "Documento"
-        ext == "apk" -> "App"
-        else -> "Arquivo"
+        f.isVideo -> tr(R.string.video)
+        f.isImage -> tr(R.string.image)
+        ext in setOf("zip", "rar", "7z", "tar", "gz") -> tr(R.string.archive)
+        ext in setOf("xls", "xlsx", "csv", "ods") -> tr(R.string.spreadsheet)
+        ext in setOf("mp3", "m4a", "wav", "flac", "ogg", "aac") || f.mime.startsWith("audio/") -> tr(R.string.audio)
+        ext in setOf("pdf", "doc", "docx", "txt", "odt", "rtf", "ppt", "pptx") -> tr(R.string.document)
+        ext == "apk" -> tr(R.string.app)
+        else -> tr(R.string.file)
     }
 }
 
@@ -3253,11 +3294,11 @@ private fun fmtUploadTime(sec: Int): String =
 private fun fmtFileDate(sec: Int): String {
     val d = java.util.Date(sec * 1000L)
     val sameYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR) == java.util.Calendar.getInstance().apply { time = d }.get(java.util.Calendar.YEAR)
-    val loc = java.util.Locale("pt", "BR")
+    val loc = java.util.Locale.getDefault()
     var m = java.text.SimpleDateFormat("MMM", loc).format(d)
     if (!m.endsWith(".")) m += "."
     val day = java.text.SimpleDateFormat("dd", loc).format(d)
-    return if (sameYear) "$day de $m" else "$day de $m de ${java.text.SimpleDateFormat("yyyy", loc).format(d)}"
+    return if (sameYear) tr(R.string.date_short, day, m) else tr(R.string.date_short_year, day, m, java.text.SimpleDateFormat("yyyy", loc).format(d))
 }
 
 @Composable
@@ -3279,7 +3320,7 @@ internal fun FolderCard(name: String, sub: String, cover: VaultItem?, vault: Vau
         } else {
             Icon(Ic.Folder, null, tint = cs.primary, modifier = Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 14.dp).size(26.dp))
         }
-        if (fav) Icon(Ic.Star, "Favorita", tint = Color(0xFFFFC857), modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(20.dp))
+        if (fav) Icon(Ic.Star, tr(R.string.favorite_3), tint = Color(0xFFFFC857), modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(20.dp))
         Column(Modifier.align(Alignment.BottomStart).padding(start = 14.dp, end = 10.dp, bottom = 12.dp)) {
             Text(name, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 color = if (cover != null) Color.White else cs.onSurface)
@@ -3314,12 +3355,12 @@ internal fun CloudFileCard(
     ) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f).background(cs.surfaceContainerHigh), contentAlignment = Alignment.Center) {
             if (f.isMedia) Thumb(f, vault, Modifier.fillMaxSize())
-            else Icon(if (f.isVideo) Ic.Play else Ic.File, null, tint = cs.onSurfaceVariant, modifier = Modifier.fillMaxSize(0.38f))
+            else FileArt(f, vault, Modifier.fillMaxSize(0.55f))
             Box(
-                Modifier.align(Alignment.BottomEnd).padding(5.dp).size(if (cols >= 5) 16.dp else 22.dp).clip(CircleShape).background(Color(0xFF26272B)),
+                Modifier.align(Alignment.BottomEnd).padding(4.dp).size(if (cols >= 5) 16.dp else 22.dp).clip(CircleShape).background(Color(0xFF26272B)),
                 contentAlignment = Alignment.Center,
             ) { Icon(Ic.Cloud, null, tint = cs.primary, modifier = Modifier.size(if (cols >= 5) 10.dp else 14.dp)) }
-            if (f.fileFav) Icon(Ic.Star, "Favorito", tint = Color(0xFFFFC857), modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(if (cols >= 5) 14.dp else 20.dp))
+            if (f.fileFav) Icon(Ic.Star, tr(R.string.favorite), tint = Color(0xFFFFC857), modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(if (cols >= 5) 14.dp else 20.dp))
         }
         Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
             Text(midCut(f.name, when { cols <= 2 -> 40; cols == 3 -> 30; cols <= 5 -> 22; else -> 16 }), fontSize = nameSp, lineHeight = nameSp * 1.2f, minLines = lines, maxLines = lines, overflow = TextOverflow.Ellipsis)
@@ -3336,15 +3377,6 @@ internal fun CloudFileRow(
     val cs = MaterialTheme.colorScheme
     val kind = fileKind(f)
     val ext = f.name.substringAfterLast('.', "").uppercase().takeIf { it.isNotEmpty() && it.length <= 5 } ?: kind
-    val tint = when {
-        ext == "PDF" -> Color(0xFFE5534B)
-        f.isVideo -> Color(0xFF4F8DF7)
-        kind == "Compactado" -> Color(0xFFB4B8C2)
-        kind == "Planilha" -> Color(0xFF3DAA5C)
-        kind == "Áudio" -> Color(0xFFF08A3C)
-        kind == "Documento" -> Color(0xFF5AA0FF)
-        else -> cs.onSurfaceVariant
-    }
     Column(Modifier.fillMaxWidth().then(if (selected) Modifier.padding(horizontal = 6.dp, vertical = 1.dp).clip(RoundedCornerShape(14.dp)).background(cs.primary.copy(alpha = 0.18f)) else Modifier)) {
         Row(
             Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onLong).padding(start = 16.dp, end = 4.dp, top = if (compact) 6.dp else 12.dp, bottom = if (compact) 6.dp else 12.dp),
@@ -3354,15 +3386,15 @@ internal fun CloudFileRow(
             Box(Modifier.size((if (compact) 32 else 44).dp + (zoom * 6).dp)) {
                 Box(Modifier.fillMaxSize().clip(RoundedCornerShape(if (compact) 9.dp else 12.dp)).background(cs.surfaceContainerHigh), contentAlignment = Alignment.Center) {
                     if (f.isMedia) Thumb(f, vault, Modifier.fillMaxSize())
-                    else Icon(if (f.isVideo) Ic.Play else Ic.File, null, tint = tint, modifier = Modifier.size(28.dp))
+                    else FileArt(f, vault, Modifier.fillMaxSize(0.78f))
                 }
                 Box(
-                    Modifier.align(Alignment.BottomEnd).offset(x = 5.dp, y = 5.dp).size(22.dp).clip(CircleShape).background(Color(0xFF26272B)),
+                    Modifier.align(Alignment.BottomEnd).offset(x = 5.dp, y = 5.dp).size(if (compact) 17.dp else 21.dp).clip(CircleShape).background(Color(0xFF26272B)),
                     contentAlignment = Alignment.Center,
-                ) { Icon(Ic.Cloud, null, tint = Color(0xFFB9BDC6), modifier = Modifier.size(14.dp)) }
+                ) { Icon(Ic.Cloud, null, tint = Color(0xFFB9BDC6), modifier = Modifier.size(if (compact) 11.dp else 14.dp)) }
                 // Favorito (favorito de arquivo): estrela no canto superior direito. Só indica; favoritar/desfavoritar é segurando a linha.
                 if (f.fileFav) {
-                    Icon(Ic.Star, "Favorito", tint = Color(0xFFFFC857), modifier = Modifier.align(Alignment.TopEnd).offset(x = 8.dp, y = (-8).dp).size(20.dp))
+                    Icon(Ic.Star, tr(R.string.favorite), tint = Color(0xFFFFC857), modifier = Modifier.align(Alignment.TopEnd).offset(x = 8.dp, y = (-8).dp).size(20.dp))
                 }
             }
             Spacer(Modifier.width(if (compact) 14.dp else 18.dp))
@@ -3373,7 +3405,7 @@ internal fun CloudFileRow(
                 val sent = remember(f.date) { fmtFileDate(f.date) + " " + fmtUploadTime(f.date) }
                 Text(
                     ext + " • " + fmtSize(f.size) + " • " + sent +
-                        (if (f.parts.isNotEmpty()) " • em pedaços" else "") + (if (showFolder && f.folder.isNotEmpty()) " • ${f.folder}" else ""),
+                        (if (f.parts.isNotEmpty()) tr(R.string.in_parts) else "") + (if (showFolder && f.folder.isNotEmpty()) " • ${f.folder}" else ""),
                     fontSize = ((if (compact) 11 else 12) + zoom / 2).sp, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
             }
@@ -3466,17 +3498,33 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
             val folders = LinkedHashMap<String, FolderEntry>()
             val files = ArrayList<VaultItem>()
             val tokens = fq.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
-            fun entry(fp: String): FolderEntry {
-                val fe = FolderEntry(fp.substringAfterLast('/'), path = fp)
-                for (x in inFiles) if (x.folder == fp || x.folder.startsWith("$fp/")) {
-                    if (x.folder == fp) fe.addFile(x.msgId)
-                    else fe.addSub(x.folder.removePrefix("$fp/").substringBefore('/'))
-                    if (x.sentAt > fe.date) fe.date = x.sentAt
-                    fe.size += x.size
+            // Cada arquivo soma em todas as pastas acima dele; só é montado se alguma visão precisar.
+            val index by lazy {
+                val map = HashMap<String, FolderEntry>()
+                fun at(p: String) = map.getOrPut(p) { FolderEntry(p.substringAfterLast('/'), path = p) }
+                for (x in inFiles) {
+                    var p = x.folder
+                    var child: String? = null
+                    while (p.isNotEmpty()) {
+                        val fe = at(p)
+                        val c = child
+                        if (c == null) fe.addFile(x.msgId) else fe.addSub(c)
+                        if (x.sentAt > fe.date) fe.date = x.sentAt
+                        fe.size += x.size
+                        child = p.substringAfterLast('/')
+                        p = p.substringBeforeLast('/', "")
+                    }
                 }
-                for (e in extra) if (e.startsWith("$fp/")) fe.addSub(e.removePrefix("$fp/").substringBefore('/'))
-                return fe
+                for (e in extra) {
+                    var p = e
+                    while (p.substringBeforeLast('/', "").isNotEmpty()) {
+                        at(p.substringBeforeLast('/')).addSub(p.substringAfterLast('/'))
+                        p = p.substringBeforeLast('/')
+                    }
+                }
+                map
             }
+            fun entry(fp: String): FolderEntry = index[fp] ?: FolderEntry(fp.substringAfterLast('/'), path = fp)
             if (tokens.isEmpty() && favView && path.isEmpty()) {
                 // Favoritos de Arquivos: só o que foi favoritado aqui (pastas e arquivos de qualquer nível).
                 for (fp in allFolderPaths(all, extra)) if (fp in folderFavs) folders[fp] = entry(fp)
@@ -3494,17 +3542,7 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
                 }
                 for (fp in allFolderPaths(all, extra)) {
                     val last = fp.substringAfterLast('/').lowercase()
-                    if (tokens.all { last.contains(it) }) {
-                        val fe = FolderEntry(fp.substringAfterLast('/'), path = fp)
-                        for (x in inFiles) if (x.folder == fp || x.folder.startsWith("$fp/")) {
-                            if (x.folder == fp) fe.addFile(x.msgId)
-                            else fe.addSub(x.folder.removePrefix("$fp/").substringBefore('/'))
-                            if (x.sentAt > fe.date) fe.date = x.sentAt
-                            fe.size += x.size
-                        }
-                        for (e in extra) if (e.startsWith("$fp/")) fe.addSub(e.removePrefix("$fp/").substringBefore('/'))
-                        folders[fp] = fe
-                    }
+                    if (tokens.all { last.contains(it) }) folders[fp] = entry(fp)
                 }
             } else {
             for (x in inFiles) {
@@ -3601,8 +3639,8 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
             if (favView && path.isEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { favView = false }) { Icon(Ic.Back, tr("Voltar", "Back"), tint = cs.onSurface) }
-                        Text(tr("Favoritos", "Favorites"), fontSize = 24.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { favView = false }) { Icon(Ic.Back, tr(R.string.back), tint = cs.onSurface) }
+                        Text(tr(R.string.favorites), fontSize = 24.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -3610,8 +3648,14 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
             if (path.isNotEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { path = path.substringBeforeLast('/'); fq = "" }) { Icon(Ic.Back, tr("Voltar", "Back"), tint = cs.onSurface) }
-                        Text(path.substringAfterLast('/'), fontSize = 24.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { path = path.substringBeforeLast('/'); fq = "" }) { Icon(Ic.Back, tr(R.string.back), tint = cs.onSurface) }
+                        Text(path.substringAfterLast('/'), fontSize = 24.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        // Somado em segundo plano; o par (pasta, total) evita mostrar o peso da pasta anterior.
+                        val folderSize by produceState<Pair<String, Long>?>(null, all, path) {
+                            val p = path
+                            value = p to withContext(Dispatchers.Default) { all.filter { it.folder == p || it.folder.startsWith("$p/") }.sumOf { it.size } }
+                        }
+                        Text(folderSize?.takeIf { it.first == path }?.let { fmtSize(it.second) }.orEmpty(), fontSize = 13.sp, color = cs.onSurfaceVariant, maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 10.dp, top = 4.dp))
                     }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
@@ -3619,7 +3663,7 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
                     val crumbScroll = rememberScrollState()
                     LaunchedEffect(path) { crumbScroll.animateScrollTo(crumbScroll.maxValue) }
                     Row(Modifier.fillMaxWidth().horizontalScroll(crumbScroll).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(tr("arquivos", "files"), fontSize = 13.sp, color = cs.primary, maxLines = 1, softWrap = false,
+                        Text(tr(R.string.files_2), fontSize = 13.sp, color = cs.primary, maxLines = 1, softWrap = false,
                             modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { path = ""; fq = "" }.padding(horizontal = 8.dp, vertical = 6.dp))
                         segs.forEachIndexed { i, seg ->
                             Text("›", fontSize = 13.sp, color = cs.onSurfaceVariant)
@@ -3635,10 +3679,10 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
             // ---------- busca (com o espaço usado) + ordem ----------
             item(span = { GridItemSpan(maxLineSpan) }) {
                 val kb = LocalSoftwareKeyboardController.current
-                // Raiz: soma de todos os arquivos. Dentro de pasta/subpasta: só o peso da pasta aberta (inclui as subpastas dela); recalcula ao entrar/sair.
-                val used = remember(all, path) {
-                    if (path.isEmpty()) all.filter { it.folder.isNotEmpty() || !it.showInGallery }.sumOf { it.size }
-                    else all.filter { it.folder == path || it.folder.startsWith("$path/") }.sumOf { it.size }
+                // Raiz: soma de todos os arquivos. Dentro de uma pasta, o peso fica ao lado do nome dela.
+                val used by produceState(lastFilesUsed, all) {
+                    value = withContext(Dispatchers.Default) { all.filter { it.folder.isNotEmpty() || !it.showInGallery }.sumOf { it.size } }
+                    lastFilesUsed = value
                 }
                 Column {
                 AnimatedVisibility(!selecting) {
@@ -3660,25 +3704,25 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
                         modifier = Modifier.weight(1f),
                         decorationBox = { inner ->
                             Box(contentAlignment = Alignment.CenterStart) {
-                                if (fq.isEmpty()) Text(tr("Buscar em arquivos", "Search files"), color = cs.onSurfaceVariant, fontSize = 17.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+                                if (fq.isEmpty()) Text(tr(R.string.search_files), color = cs.onSurfaceVariant, fontSize = 17.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                                 inner()
                             }
                         },
                     )
-                    if (fq.isNotEmpty()) IconButton(onClick = { fq = "" }, modifier = Modifier.size(36.dp)) { Icon(Ic.Close, "Limpar", tint = cs.onSurfaceVariant) }
+                    if (fq.isNotEmpty()) IconButton(onClick = { fq = "" }, modifier = Modifier.size(36.dp)) { Icon(Ic.Close, tr(R.string.clear), tint = cs.onSurfaceVariant) }
                     Box(Modifier.width(1.dp).height(28.dp).background(cs.outlineVariant))
                     Box {
                         Row(
                             Modifier.clip(Pill).clickable { sortMenu = true }.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(if (sort == SortBy.Date) "Recentes" else sort.label, fontSize = 15.sp)
+                            Text(if (sort == SortBy.Date) tr(R.string.recent) else sort.label, fontSize = 15.sp)
                         }
                         GlassMenu(sortMenu, { sortMenu = false }) {
                             val sortOpts = listOf(
-                                Triple("AZ", tr("Nome (A - Z)", "Name (A - Z)"), SortBy.Name to true), Triple("ZA", tr("Nome (Z - A)", "Name (Z - A)"), SortBy.Name to false),
-                                Triple("", tr("Tamanho (Menor)", "Size (smallest)"), SortBy.Size to true), Triple("", tr("Tamanho (Maior)", "Size (largest)"), SortBy.Size to false),
-                                Triple("", tr("Data (Mais antigo)", "Date (oldest)"), SortBy.Date to true), Triple("", tr("Data (Mais recente)", "Date (newest)"), SortBy.Date to false),
+                                Triple("AZ", tr(R.string.name_a_z), SortBy.Name to true), Triple("ZA", tr(R.string.name_z_a), SortBy.Name to false),
+                                Triple("", tr(R.string.size_smallest), SortBy.Size to true), Triple("", tr(R.string.size_largest), SortBy.Size to false),
+                                Triple("", tr(R.string.date_oldest), SortBy.Date to true), Triple("", tr(R.string.date_newest), SortBy.Date to false),
                             )
                             sortOpts.forEachIndexed { i, (ic, label, v) ->
                                 val on = sort == v.first && asc == v.second
@@ -3708,14 +3752,14 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
                         var viewMenu by remember { mutableStateOf(false) }
                         Text(if (grid) "▦" else "☰", fontSize = 20.sp, modifier = Modifier.clip(CircleShape).clickable { viewMenu = true }.padding(horizontal = 10.dp, vertical = 6.dp))
                         GlassMenu(viewMenu, { viewMenu = false }) {
-                            DropdownMenuItem(modifier = Modifier.height(40.dp), contentPadding = PaddingValues(horizontal = 14.dp), text = { Text(fontSize = 14.sp, text = (if (!grid && compact) "✓ " else "") + "Compacto") }, onClick = { grid = false; compact = true; viewMenu = false })
-                            DropdownMenuItem(modifier = Modifier.height(40.dp), contentPadding = PaddingValues(horizontal = 14.dp), text = { Text(fontSize = 14.sp, text = (if (!grid && !compact) "✓ " else "") + "Detalhado") }, onClick = { grid = false; compact = false; viewMenu = false })
-                            DropdownMenuItem(modifier = Modifier.height(40.dp), contentPadding = PaddingValues(horizontal = 14.dp), text = { Text(fontSize = 14.sp, text = (if (grid) "✓ " else "") + "Grade em colunas") }, onClick = { grid = true; viewMenu = false })
+                            DropdownMenuItem(modifier = Modifier.height(40.dp), contentPadding = PaddingValues(horizontal = 14.dp), text = { Text(fontSize = 14.sp, text = (if (!grid && compact) "✓ " else "") + tr(R.string.compact)) }, onClick = { grid = false; compact = true; viewMenu = false })
+                            DropdownMenuItem(modifier = Modifier.height(40.dp), contentPadding = PaddingValues(horizontal = 14.dp), text = { Text(fontSize = 14.sp, text = (if (!grid && !compact) "✓ " else "") + tr(R.string.detailed)) }, onClick = { grid = false; compact = false; viewMenu = false })
+                            DropdownMenuItem(modifier = Modifier.height(40.dp), contentPadding = PaddingValues(horizontal = 14.dp), text = { Text(fontSize = 14.sp, text = (if (grid) "✓ " else "") + tr(R.string.column_grid)) }, onClick = { grid = true; viewMenu = false })
                         }
                     }
                 }
                 // O espaço usado fica fora do campo: dentro dele sobrava pouca largura e o "GB" era cortado.
-                Text("${fmtSize(used)} em arquivos", fontSize = 12.sp, lineHeight = 14.sp, maxLines = 1, softWrap = false, color = cs.onSurfaceVariant, modifier = Modifier.fillMaxWidth().wrapContentHeight().padding(start = 36.dp, end = 16.dp, top = 0.dp, bottom = 6.dp))
+                if (path.isEmpty()) Text(fmtSize(used), fontSize = 12.sp, lineHeight = 14.sp, maxLines = 1, softWrap = false, color = cs.onSurfaceVariant, modifier = Modifier.fillMaxWidth().wrapContentHeight().padding(start = 36.dp, end = 16.dp, top = 0.dp, bottom = 6.dp))
                 }
                 }
             }
@@ -3732,7 +3776,7 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
                     ) {
                         Icon(Ic.Star, null, tint = cs.primary)
                         Spacer(Modifier.width(14.dp))
-                        Text(tr("Favoritos", "Favorites"), fontSize = 17.sp, modifier = Modifier.weight(1f))
+                        Text(tr(R.string.favorites), fontSize = 17.sp, modifier = Modifier.weight(1f))
                         Text("$favCount", fontSize = 14.sp, color = cs.onSurfaceVariant)
                         Icon(Ic.ChevronRight, null, tint = cs.onSurfaceVariant.copy(alpha = 0.6f), modifier = Modifier.size(20.dp))
                     }
@@ -3742,11 +3786,11 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
             if (fq.isBlank() || folders.isNotEmpty()) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 0.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (fq.isNotBlank()) tr("Pastas encontradas", "Folders found") else if (inFav) tr("Pastas favoritas", "Favorite folders") else if (flat) tr("Todas as pastas", "All folders") else tr("Pastas", "Folders"), fontSize = 22.sp, modifier = Modifier.weight(1f))
+                        Text(if (fq.isNotBlank()) tr(R.string.folders_found) else if (inFav) tr(R.string.favorite_folders) else if (flat) tr(R.string.all_folders) else tr(R.string.folders), fontSize = 22.sp, modifier = Modifier.weight(1f))
                         if (loading) CircularProgressIndicator(Modifier.padding(end = 8.dp).size(16.dp), strokeWidth = 2.dp)
-                        if (folders.size > 3) TextButton(onClick = { allFolders = !allFolders }) { Text(if (allFolders) tr("Menos", "Less") else "Ver todas (${folders.size})", fontSize = 15.sp) }
+                        if (folders.size > 3) TextButton(onClick = { allFolders = !allFolders }) { Text(if (allFolders) tr(R.string.less) else tr(R.string.see_all_x, folders.size), fontSize = 15.sp) }
                         // Nova pasta direto no cabeçalho (atualizar a lista é só puxando para baixo).
-                        IconButton(onClick = { newFolder = true }, modifier = Modifier.size(40.dp)) { Icon(Ic.NewFolder, tr("Nova pasta", "New folder"), tint = cs.onSurface) }
+                        IconButton(onClick = { newFolder = true }, modifier = Modifier.size(40.dp)) { Icon(Ic.NewFolder, tr(R.string.new_folder), tint = cs.onSurface) }
                     }
                 }
             }
@@ -3760,7 +3804,7 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
                 }
                 fun folderCard(fe: FolderEntry): Triple<String, String, VaultItem?> {
                     val fp = fe.path.ifEmpty { "$path/${fe.name}" }
-                    return Triple(fp, (if (fe.count == 1) "1 item" else "${fe.count} itens") + " · " + fmtSize(fe.size), covers[fp]?.let { byId[it] })
+                    return Triple(fp, (if (fe.count == 1) tr(R.string.s_1_item) else tr(R.string.x_items, fe.count)) + " · " + fmtSize(fe.size), covers[fp]?.let { byId[it] })
                 }
                 if (!allFolders) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
@@ -3791,11 +3835,11 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            when { fq.isNotBlank() -> "Arquivos encontrados"; inFav -> "Arquivos favoritos"; path.isEmpty() && sort == SortBy.Date -> "Arquivos recentes"; else -> "Arquivos" },
+                            when { fq.isNotBlank() -> tr(R.string.files_found); inFav -> tr(R.string.favorite_files); path.isEmpty() && sort == SortBy.Date -> tr(R.string.recent_files); else -> tr(R.string.files) },
                             fontSize = 22.sp, modifier = Modifier.weight(1f),
                         )
                         if (path.isEmpty() && fq.isBlank() && !flat && !inFav && files.size > RECENT_FILES) {
-                            TextButton(onClick = { allFiles = !allFiles }) { Text(if (allFiles) tr("Ver menos", "See less") else tr("Ver tudo", "See all"), fontSize = 15.sp) }
+                            TextButton(onClick = { allFiles = !allFiles }) { Text(if (allFiles) tr(R.string.see_less) else tr(R.string.see_all), fontSize = 15.sp) }
                         }
                     }
                 }
@@ -3807,7 +3851,7 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
                 else CloudFileRow(f, vault, isSel, selecting, showFolder = fq.isNotBlank() || flat, onLong = longSel, compact = compact, zoom = lzoom) { open(f) }
             }
             if (folders.isEmpty() && files.isEmpty()) {
-                item(span = { GridItemSpan(maxLineSpan) }) { Text(if (loading || stale) "" else if (fq.isNotBlank()) "Nada encontrado para “${fq.trim()}”." else if (inFav) "Nenhum favorito ainda. Segure um arquivo ou pasta e escolha Favoritar." else "Pasta vazia. Toque em Carregar.", color = cs.onSurfaceVariant, modifier = Modifier.padding(32.dp)) }
+                item(span = { GridItemSpan(maxLineSpan) }) { Text(if (loading || stale) "" else if (fq.isNotBlank()) tr(R.string.nothing_found_for_x, fq.trim()) else if (inFav) tr(R.string.no_favorites_yet_long_press_a) else tr(R.string.empty_folder_tap_load), color = cs.onSurfaceVariant, modifier = Modifier.padding(32.dp)) }
             }
         }
         GridScrollbar(gridState, top + 12.dp, bottom + 170.dp, smooth = true, resetKey = listOf(path, fq, allFiles, allFolders, favView, flat, inFav, sort, asc, grid, fcols))
@@ -3825,18 +3869,18 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
  vault = vault, items = { all.filter { x -> selFolders.any { x.folder == it || x.folder.startsWith("$it/") } } },
                 onNone = { selFolders = emptySet() },
                 totalSize = folders.filter { it.path.ifEmpty { "$path/${it.name}" } in selFolders }.sumOf { it.size },
-                onVault = { vault.setSecret(emptyList(), chosen, true); selFolders = emptySet(); Toast.makeText(ctx, tr("Movendo para o Cofre…", "Moving to Vault…"), Toast.LENGTH_SHORT).show() },
+                onVault = { vault.setSecret(emptyList(), chosen, true); selFolders = emptySet(); Toast.makeText(ctx, tr(R.string.moving_to_vault), Toast.LENGTH_SHORT).show() },
                 onMove = { pasteFolders = chosen; selFolders = emptySet() },
                 onDelete = { delFolders = chosen },
-                onRename = { if (chosen.size == 1) { renFolder = chosen.first(); selFolders = emptySet() } else Toast.makeText(ctx, "Selecione apenas 1 pasta para renomear", Toast.LENGTH_SHORT).show() },
-                onCover = { if (chosen.size == 1) { coverFolder = chosen.first(); selFolders = emptySet() } else Toast.makeText(ctx, "Selecione apenas 1 pasta para escolher a miniatura", Toast.LENGTH_SHORT).show() },
+                onRename = { if (chosen.size == 1) { renFolder = chosen.first(); selFolders = emptySet() } else Toast.makeText(ctx, tr(R.string.select_only_1_folder_to_rename), Toast.LENGTH_SHORT).show() },
+                onCover = { if (chosen.size == 1) { coverFolder = chosen.first(); selFolders = emptySet() } else Toast.makeText(ctx, tr(R.string.select_only_1_folder_to_choose), Toast.LENGTH_SHORT).show() },
                 onFav = {
                     chosen.forEach { vault.setFolderFav(it, !allFavF) }
-                    Toast.makeText(ctx, if (allFavF) tr("Removidas dos favoritos", "Removed from favorites") else "Pasta(s) favoritada(s)", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, if (allFavF) tr(R.string.removed_from_favorites_2) else tr(R.string.folder_s_added_to_favorites), Toast.LENGTH_SHORT).show()
                     selFolders = emptySet()
                 },
                 favActive = allFavF,
-                unit = "pasta", units = "pastas",
+                unit = tr(R.string.folder), units = tr(R.string.folders_2),
                 modifier = Modifier.statusBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
             )
         }
@@ -3852,18 +3896,18 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
                 totalSize = selTotal,
                 onSimilar = { val ks = selItems.map { similarKey(it) }.toSet(); sel = files.filter { similarKey(it) in ks }.map { it.msgId }.toSet() },
                 onNone = { sel = emptySet() },
-                onVault = { vault.setSecret(selItems, emptyList(), true); sel = emptySet(); Toast.makeText(ctx, tr("Movendo para o Cofre…", "Moving to Vault…"), Toast.LENGTH_SHORT).show() },
+                onVault = { vault.setSecret(selItems, emptyList(), true); sel = emptySet(); Toast.makeText(ctx, tr(R.string.moving_to_vault), Toast.LENGTH_SHORT).show() },
                 onMove = { paste = false to selItems; sel = emptySet() },
                 onDelete = { deletingSel = true },
                 onCopy = { paste = true to selItems; sel = emptySet() },
-                onRename = { if (selItems.size == 1) renameItem = selItems.first() else Toast.makeText(ctx, "Selecione apenas 1 arquivo para renomear", Toast.LENGTH_SHORT).show() },
-                onInfo = { if (selItems.size == 1) infoItem = selItems.first() else Toast.makeText(ctx, "${selItems.size} itens · ${fmtSize(selTotal)}", Toast.LENGTH_SHORT).show() },
+                onRename = { if (selItems.size == 1) renameItem = selItems.first() else Toast.makeText(ctx, tr(R.string.select_only_1_file_to_rename), Toast.LENGTH_SHORT).show() },
+                onInfo = { if (selItems.size == 1) infoItem = selItems.first() else Toast.makeText(ctx, tr(R.string.items_and_size, selItems.size, fmtSize(selTotal)), Toast.LENGTH_SHORT).show() },
                 onFav = {
                     // Todos já favoritos: tira; senão favorita todos os selecionados de uma vez.
                     val l = selItems
                     val allFav = l.isNotEmpty() && l.all { it.fileFav }
                     vault.setFileFavMany(l, !allFav)
-                    Toast.makeText(ctx, if (allFav) tr("Removidos dos favoritos", "Removed from favorites") else "Favoritando ${l.size} item(ns)…", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, if (allFav) tr(R.string.removed_from_favorites_3) else tr(R.string.adding_x_item_s_to_favorites, l.size), Toast.LENGTH_SHORT).show()
                     sel = emptySet()
                 },
                 favActive = selItems.isNotEmpty() && selItems.all { it.fileFav },
@@ -3874,17 +3918,17 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
         run {
             val (isCopy, list) = paste ?: (false to emptyList())
             PasteHost(
-                hz, paste != null && !selecting, isCopy, list.size, if (path.isEmpty()) tr("arquivos", "files") else path.substringAfterLast('/'),
+                hz, paste != null && !selecting, isCopy, list.size, if (path.isEmpty()) tr(R.string.files_2) else path.substringAfterLast('/'),
                 onCancel = { paste = null },
                 onConfirm = {
                     val dest = path
                     paste = null
                     if (isCopy) {
-                        Toast.makeText(ctx, tr("Copiando…", "Copying…"), Toast.LENGTH_SHORT).show()
+                        Toast.makeText(ctx, tr(R.string.copying), Toast.LENGTH_SHORT).show()
                         scope.launch {
                             var fail = 0
                             list.forEach { f -> try { vault.copyTo(f, dest) } catch (e: Throwable) { fail++ } }
-                            Toast.makeText(ctx, if (fail == 0) tr("Copiado", "Copied") else tr("$fail não puderam ser copiados", "$fail couldn't be copied"), Toast.LENGTH_SHORT).show()
+                            Toast.makeText(ctx, if (fail == 0) tr(R.string.copied) else tr(R.string.x_couldn_t_be_copied, fail), Toast.LENGTH_SHORT).show()
                         }
                     } else moveMany(scope, ctx, vault, list, dest)
                 },
@@ -3893,27 +3937,27 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
         run {
             val froms = pasteFolders ?: emptyList()
             PasteHost(
-                hz, pasteFolders != null && !selecting, false, froms.size, if (path.isEmpty()) tr("arquivos", "files") else path.substringAfterLast('/'),
+                hz, pasteFolders != null && !selecting, false, froms.size, if (path.isEmpty()) tr(R.string.files_2) else path.substringAfterLast('/'),
                 onCancel = { pasteFolders = null },
                 onConfirm = {
                     val dest = path
                     val bad = froms.any { dest == it || dest.startsWith("$it/") }
                     val same = froms.all { it.substringBeforeLast('/') == dest }
-                    if (bad) Toast.makeText(ctx, tr("Não dá para mover uma pasta para dentro dela mesma", "You can't move a folder into itself"), Toast.LENGTH_LONG).show()
-                    else if (same) Toast.makeText(ctx, tr("As pastas já estão aqui", "The folders are already here"), Toast.LENGTH_SHORT).show()
+                    if (bad) Toast.makeText(ctx, tr(R.string.you_can_t_move_a_folder), Toast.LENGTH_LONG).show()
+                    else if (same) Toast.makeText(ctx, tr(R.string.the_folders_are_already_here), Toast.LENGTH_SHORT).show()
                     else {
                         pasteFolders = null
-                        Toast.makeText(ctx, tr("Movendo…", "Moving…"), Toast.LENGTH_SHORT).show()
+                        Toast.makeText(ctx, tr(R.string.moving), Toast.LENGTH_SHORT).show()
                         scope.launch {
                             try {
                                 var failed = 0
                                 froms.forEach { failed += vault.moveFolder(it, dest) }
-                                Toast.makeText(ctx, if (failed == 0) (if (froms.size == 1) tr("Pasta movida", "Folder moved") else tr("Pastas movidas", "Folders moved")) else tr("$failed arquivo(s) não puderam ser movidos", "$failed file(s) couldn't be moved"), Toast.LENGTH_LONG).show()
-                            } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr("Erro ao mover", "Error moving"), Toast.LENGTH_LONG).show() }
+                                Toast.makeText(ctx, if (failed == 0) (if (froms.size == 1) tr(R.string.folder_moved) else tr(R.string.folders_moved)) else tr(R.string.x_file_s_couldn_t_be, failed), Toast.LENGTH_LONG).show()
+                            } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr(R.string.error_moving), Toast.LENGTH_LONG).show() }
                         }
                     }
                 },
-                unit = tr("pasta", "folder"), units = tr("pastas", "folders"),
+                unit = tr(R.string.folder), units = tr(R.string.folders_2),
             )
         }
         SideEffect {
@@ -3926,7 +3970,7 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
     if (taggingSel) TagSheet(selItems, vault) { taggingSel = false; sel = emptySet() }
     if (deletingSel) {
         ConfirmDeleteDialog(
-            if (selItems.size == 1) "1 item" else "${selItems.size} itens",
+            if (selItems.size == 1) tr(R.string.s_1_item) else tr(R.string.x_items, selItems.size),
             onConfirm = { deletingSel = false; val l = selItems; sel = emptySet(); deleteMany(scope, ctx, vault, l) },
             onDismiss = { deletingSel = false },
         )
@@ -3936,20 +3980,21 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
         var name by remember { mutableStateOf("") }
         GlassAlertDialog(
             onDismissRequest = { newFolder = false },
-            title = { Text(tr("Nova pasta", "New folder")) },
-            text = { OutlinedTextField(name, { name = it.replace("/", "") }, singleLine = true, label = { Text(tr("Nome", "Name")) }) },
+            title = { Text(tr(R.string.new_folder)) },
+            text = { OutlinedTextField(name, { name = it.replace("/", "") }, singleLine = true, label = { Text(tr(R.string.name)) }) },
             confirmButton = {
                 TextButton(enabled = name.isNotBlank(), onClick = {
                     val np = normalizeFolder("$path/$name"); path = np; newFolder = false
-                    scope.launch { try { vault.createFolder(np) } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr("Erro ao criar a pasta", "Error creating folder"), Toast.LENGTH_LONG).show() } }
-                }) { Text(tr("Criar", "Create")) }
+                    scope.launch { try { vault.createFolder(np) } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr(R.string.error_creating_folder), Toast.LENGTH_LONG).show() } }
+                }) { Text(tr(R.string.create)) }
             },
-            dismissButton = { TextButton(onClick = { newFolder = false }) { Text(tr("Cancelar", "Cancel")) } },
+            dismissButton = { TextButton(onClick = { newFolder = false }) { Text(tr(R.string.cancel)) } },
         )
     }
     selected?.let { ItemSheet(it, vault) { selected = null } }
     pdf?.let { PdfViewerDialog(it, vault) { pdf = null } }
-    player?.let { VideoPlayerDialog(it, vault) { player = null } }
+    // Vídeo aberto por Arquivos: mesmo visualizador da Galeria, sem a fileira de miniaturas.
+    player?.let { v -> MediaViewer(listOfNotNull(byId[v.msgId]), 0, vault, showStrip = false) { player = null } }
     viewer?.let { (list, i) ->
         val byId = all.associateBy { it.msgId }
         MediaViewer(list.mapNotNull { byId[it.msgId] }, i, vault) { viewer = null }
@@ -3957,19 +4002,10 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
 
     infoItem?.let { InfoSheet(it, null, vault) { infoItem = null } }
     renameItem?.let { r ->
-        var nm by remember(r) { mutableStateOf(r.name) }
-        GlassAlertDialog(
-            onDismissRequest = { renameItem = null },
-            title = { Text(tr("Renomear", "Rename")) },
-            text = { OutlinedTextField(nm, { nm = it }, singleLine = true, label = { Text(tr("Nome", "Name")) }) },
-            confirmButton = {
-                TextButton(enabled = nm.isNotBlank() && nm != r.name, onClick = {
-                    renameItem = null; sel = emptySet()
-                    scope.launch { try { vault.rename(r, nm) } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr("Erro ao renomear", "Error renaming"), Toast.LENGTH_LONG).show() } }
-                }) { Text(tr("Renomear", "Rename")) }
-            },
-            dismissButton = { TextButton(onClick = { renameItem = null }) { Text(tr("Cancelar", "Cancel")) } },
-        )
+        RenameFileDialog(r.name, onDismiss = { renameItem = null }) { nm ->
+            renameItem = null; sel = emptySet()
+            scope.launch { try { vault.rename(r, nm) } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr(R.string.error_renaming), Toast.LENGTH_LONG).show() } }
+        }
     }
     coverFolder?.let { f ->
         CoverPickerDialog(
@@ -3982,30 +4018,29 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
         var nm by remember(f) { mutableStateOf(f.substringAfterLast('/')) }
         GlassAlertDialog(
             onDismissRequest = { renFolder = null },
-            title = { Text(tr("Renomear pasta", "Rename folder")) },
-            text = { OutlinedTextField(nm, { nm = it.replace("/", "") }, singleLine = true, label = { Text(tr("Nome", "Name")) }) },
+            title = { Text(tr(R.string.rename_folder)) },
+            text = { OutlinedTextField(nm, { nm = it.replace("/", "") }, singleLine = true, label = { Text(tr(R.string.name)) }) },
             confirmButton = {
                 TextButton(enabled = nm.isNotBlank(), onClick = {
                     renFolder = null
                     val parent = f.substringBeforeLast('/')
-                    val renamed = normalizeFolder("$parent/${nm.replace("/", "-").trim()}")
                     scope.launch {
                         try {
                             val failed = vault.renameFolder(f, nm)
-                            if (failed > 0) Toast.makeText(ctx, "$failed arquivo(s) não puderam ser atualizados", Toast.LENGTH_LONG).show()
-                        } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr("Erro ao renomear", "Error renaming"), Toast.LENGTH_LONG).show() }
+                            if (failed > 0) Toast.makeText(ctx, tr(R.string.x_file_s_couldn_t_be_2, failed), Toast.LENGTH_LONG).show()
+                        } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr(R.string.error_renaming), Toast.LENGTH_LONG).show() }
                     }
-                }) { Text(tr("Renomear", "Rename")) }
+                }) { Text(tr(R.string.rename)) }
             },
-            dismissButton = { TextButton(onClick = { renFolder = null }) { Text(tr("Cancelar", "Cancel")) } },
+            dismissButton = { TextButton(onClick = { renFolder = null }) { Text(tr(R.string.cancel)) } },
         )
     }
     moveItem?.let { m ->
-        MoveDialog("Mover \"${m.name}\" para", allFolderPaths(all, extra), onDismiss = { moveItem = null }) { dest ->
+        MoveDialog(tr(R.string.move_x_to, m.name), allFolderPaths(all, extra), onDismiss = { moveItem = null }) { dest ->
             moveItem = null
             scope.launch {
-                try { vault.move(m, dest); Toast.makeText(ctx, tr("Movido", "Moved"), Toast.LENGTH_SHORT).show() }
-                catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr("Erro ao mover", "Error moving"), Toast.LENGTH_LONG).show() }
+                try { vault.move(m, dest); Toast.makeText(ctx, tr(R.string.moved), Toast.LENGTH_SHORT).show() }
+                catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr(R.string.error_moving), Toast.LENGTH_LONG).show() }
             }
         }
     }
@@ -4014,20 +4049,20 @@ fun FilesScreen(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, 
             "\"${d.name}\"",
             onConfirm = {
                 delItem = null
-                scope.launch { try { vault.moveToTrash(listOf(d)) } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr("Erro ao excluir", "Error deleting"), Toast.LENGTH_LONG).show() } }
+                scope.launch { try { vault.moveToTrash(listOf(d)) } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr(R.string.error_deleting), Toast.LENGTH_LONG).show() } }
             },
             onDismiss = { delItem = null },
         )
     }
     delFolders?.let { ds ->
         val n = all.count { x -> ds.any { x.folder == it || x.folder.startsWith("$it/") } }
-        val what = if (ds.size == 1) "a pasta \"${ds.first().substringAfterLast('/')}\" e $n arquivo(s)" else "${ds.size} pastas e $n arquivo(s)"
+        val what = if (ds.size == 1) tr(R.string.the_folder_x_and_x_file, ds.first().substringAfterLast('/'), n) else tr(R.string.x_folders_and_x_file_s, ds.size, n)
         ConfirmDeleteDialog(
             what,
             permanent = true,
             onConfirm = {
                 delFolders = null; selFolders = emptySet()
-                scope.launch { try { ds.forEach { vault.deleteFolder(it) } } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr("Erro ao excluir", "Error deleting"), Toast.LENGTH_LONG).show() } }
+                scope.launch { try { ds.forEach { vault.deleteFolder(it) } } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr(R.string.error_deleting), Toast.LENGTH_LONG).show() } }
             },
             onDismiss = { delFolders = null },
         )
@@ -4050,27 +4085,27 @@ private fun MoveDialog(title: String, folders: List<String>, onDismiss: () -> Un
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (searching) {
                         OutlinedTextField(
-                            q, { q = it }, singleLine = true, placeholder = { Text(tr("Buscar pasta", "Search folder")) },
+                            q, { q = it }, singleLine = true, placeholder = { Text(tr(R.string.search_folder)) },
                             modifier = Modifier.weight(1f).focusRequester(focus),
                         )
                     } else {
-                        Text(tr("Escolha a pasta", "Choose folder"), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        Text(tr(R.string.choose_folder), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.weight(1f))
                     }
                     IconButton(onClick = { searching = !searching; if (!searching) q = "" }) {
-                        Icon(if (searching) Ic.Close else Ic.Search, if (searching) "Fechar busca" else "Buscar pasta", tint = MaterialTheme.colorScheme.onSurface)
+                        Icon(if (searching) Ic.Close else Ic.Search, if (searching) tr(R.string.close_search) else tr(R.string.search_folder), tint = MaterialTheme.colorScheme.onSurface)
                     }
                 }
                 LazyColumn(Modifier.heightIn(max = 260.dp)) {
                     if (q.isBlank()) item { Text("/  (raiz)", color = MaterialTheme.colorScheme.primary, modifier = Modifier.fillMaxWidth().clickable { onPick("") }.padding(vertical = 12.dp)) }
-                    if (q.isNotBlank() && shown.isEmpty()) item { Text(tr("Nenhuma pasta encontrada", "No folder found"), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp)) }
+                    if (q.isNotBlank() && shown.isEmpty()) item { Text(tr(R.string.no_folder_found), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 12.dp)) }
                     items(shown) { p -> Text(p, modifier = Modifier.fillMaxWidth().clickable { onPick(p) }.padding(vertical = 12.dp)) }
                 }
                 Spacer(Modifier.height(8.dp))
-                OutlinedTextField(newName, { newName = it }, singleLine = true, label = { Text(tr("Ou nova pasta (ex.: /Filmes/2026)", "Or a new folder (e.g. /Movies/2026)")) })
+                OutlinedTextField(newName, { newName = it }, singleLine = true, label = { Text(tr(R.string.or_a_new_folder_e_g)) })
             }
         },
-        confirmButton = { TextButton(enabled = newName.isNotBlank(), onClick = { onPick(normalizeFolder(newName)) }) { Text(tr("Mover para nova", "Move to new")) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(tr("Cancelar", "Cancel")) } },
+        confirmButton = { TextButton(enabled = newName.isNotBlank(), onClick = { onPick(normalizeFolder(newName)) }) { Text(tr(R.string.move_to_new_2)) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr(R.string.cancel)) } },
     )
 }
 
@@ -4086,7 +4121,7 @@ private fun FolderBadge(modifier: Modifier = Modifier, small: Boolean = false) {
 private fun FileRow(
     icon: ImageVector, tint: Color, title: String, sub: String, trailing: String, onLong: (() -> Unit)? = null,
     media: VaultItem? = null, vault: Vault? = null, selected: Boolean = false, selecting: Boolean = false,
-    cover: VaultItem? = null, badge: String = "", onClick: () -> Unit,
+    cover: VaultItem? = null, badge: String = "", file: VaultItem? = null, onClick: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     Row(
@@ -4107,6 +4142,8 @@ private fun FileRow(
                 Thumb(cover, vault, Modifier.fillMaxSize())
                 FolderBadge(Modifier.align(Alignment.BottomStart).padding(3.dp), small = true)
             }
+            else if (file != null && vault != null) FileArt(file, vault, Modifier.size(40.dp))
+            else if (icon == Ic.File) FileTypeIcon(title, Modifier.size(40.dp))
             else Icon(icon, null, tint = tint, modifier = Modifier.size(30.dp))
         }
         Spacer(Modifier.width(14.dp))
@@ -4132,8 +4169,9 @@ fun ItemSheet(item: VaultItem, vault: Vault, onDismiss: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf(false) }
     var showPdf by remember { mutableStateOf(false) }
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
+    var showPlayer by remember { mutableStateOf(false) }
+    val canStream = (ctx.applicationContext as VaultApp).prefs.streamMedia && item.parts.isEmpty() && item.isPlayable()
+    GlassSheet(onDismiss, bottom = true) {
           if (item.parts.isNotEmpty()) {
             SplitSheetBody(item, vault, onDismiss, onDelete = { confirm = true })
           } else {
@@ -4148,36 +4186,37 @@ fun ItemSheet(item: VaultItem, vault: Vault, onDismiss: () -> Unit) {
             if (busy) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
-                Text("Baixando do Telegram… acompanhe no botão de downloads", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(tr(R.string.downloading_from_telegram_follow_it_in), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
             } else {
                 Button(modifier = Modifier.fillMaxWidth(), onClick = {
                     if (item.isPdf()) { showPdf = true; return@Button }
+                    if (canStream) { showPlayer = true; return@Button }
                     busy = true
                     scope.launch {
                         try {
                             val f = vault.fetch(item)
                             openOrShare(ctx, f, item.mime, false)
                         } catch (e: Throwable) {
-                            Toast.makeText(ctx, e.message ?: "Erro ao abrir", Toast.LENGTH_LONG).show()
+                            Toast.makeText(ctx, e.message ?: tr(R.string.error_opening), Toast.LENGTH_LONG).show()
                         }
                         busy = false
                     }
-                }) { Text("Abrir") }
+                }) { Text(tr(R.string.open)) }
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
-                    Toast.makeText(ctx, "Baixando… acompanhe no botão de downloads", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(ctx, tr(R.string.downloading_follow_it_in_the_downloads), Toast.LENGTH_SHORT).show()
                     vault.downloadToDevice(listOf(item))
                     onDismiss()
-                }) { Text(tr("Salvar no aparelho", "Save to device")) }
+                }) { Text(tr(R.string.save_to_device)) }
                 Spacer(Modifier.height(8.dp))
                 TextButton(modifier = Modifier.fillMaxWidth(), onClick = { confirm = true }) {
-                    Text(tr("Excluir do cofre", "Delete from vault"), color = MaterialTheme.colorScheme.error)
+                    Text(tr(R.string.delete_from_vault), color = MaterialTheme.colorScheme.error)
                 }
             }
           }
-        }
     }
     if (showPdf) PdfViewerDialog(item, vault) { showPdf = false }
+    if (showPlayer) StreamDialog(item) { showPlayer = false }
     if (confirm) {
         ConfirmDeleteDialog(
             "\"${item.name}\"",
@@ -4185,11 +4224,34 @@ fun ItemSheet(item: VaultItem, vault: Vault, onDismiss: () -> Unit) {
                 confirm = false
                 scope.launch {
                     try { vault.moveToTrash(listOf(item)); onDismiss() }
-                    catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr("Erro ao excluir", "Error deleting"), Toast.LENGTH_LONG).show() }
+                    catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr(R.string.error_deleting), Toast.LENGTH_LONG).show() }
                 }
             },
             onDismiss = { confirm = false },
         )
+    }
+}
+
+private fun VaultItem.isAudio() = mime.startsWith("audio/") || name.substringAfterLast('.', "").lowercase() in setOf("mp3", "m4a", "wav", "flac", "ogg", "aac", "opus")
+
+private fun VaultItem.isPlayable() = isAudio() || isVideo || mime.startsWith("video/") || name.substringAfterLast('.', "").lowercase() in setOf("mp4", "mkv", "webm", "mov", "m4v", "3gp")
+
+/** Player em tela cheia para a transmissão de um vídeo ou música aberto pela lista de arquivos. */
+@Composable
+private fun StreamDialog(item: VaultItem, onClose: () -> Unit) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        val src = rememberStreamUri(item) ?: return@Dialog
+        var error by remember { mutableStateOf<String?>(null) }
+        val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            VideoPlayback(src, item.date * 1000L, top, bottom, onClose = onClose, onRendered = {}, onError = { error = it }, actions = {})
+            if (item.isAudio()) Text(
+                item.name, color = Color.White, fontSize = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center, modifier = Modifier.align(Alignment.TopCenter).padding(top = top + 110.dp, start = 32.dp, end = 32.dp),
+            )
+            error?.let { Text(it, color = Color.White, modifier = Modifier.align(Alignment.Center).padding(32.dp)) }
+        }
     }
 }
 
@@ -4203,43 +4265,43 @@ private fun SplitSheetBody(item: VaultItem, vault: Vault, onDismiss: () -> Unit,
     val last = (have.maxOrNull() ?: 0)
     Row(verticalAlignment = Alignment.Top) {
         Column(Modifier.weight(1f)) {
-            Text("em pedaços ${fmtSize(item.size)}", fontSize = 16.sp, color = cs.primary)
+            Text(tr(R.string.in_parts_x, fmtSize(item.size)), fontSize = 16.sp, color = cs.primary)
             Text(item.name, fontSize = 26.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
         }
-        IconButton(onClick = onDismiss) { Icon(Ic.Close, "Fechar", tint = cs.onSurface) }
+        IconButton(onClick = onDismiss) { Icon(Ic.Close, tr(R.string.close), tint = cs.onSurface) }
     }
     Spacer(Modifier.height(10.dp))
     Text(
-        "Este arquivo passa de 2 GB e está guardado em pedaços. \"Download via gerenciador\" baixa todos e junta num arquivo só; ou baixe cada pedaço abaixo.",
+        tr(R.string.this_file_is_over_2_gb),
         fontSize = 16.sp, color = cs.onSurfaceVariant,
     )
-    TextButton(modifier = Modifier.fillMaxWidth().padding(top = 6.dp), onClick = onDelete) { Text(tr("Excluir", "Delete"), fontSize = 18.sp, color = cs.primary) }
+    TextButton(modifier = Modifier.fillMaxWidth().padding(top = 6.dp), onClick = onDelete) { Text(tr(R.string.delete), fontSize = 18.sp, color = cs.primary) }
     Button(
         modifier = Modifier.fillMaxWidth().height(58.dp),
         colors = ButtonDefaults.buttonColors(containerColor = cs.primary.copy(alpha = 0.28f), contentColor = cs.onSurface),
         onClick = {
-            Toast.makeText(ctx, "Baixando… acompanhe no botão de downloads", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, tr(R.string.downloading_follow_it_in_the_downloads), Toast.LENGTH_SHORT).show()
             vault.downloadToDevice(listOf(item))
             onDismiss()
         },
-    ) { Text(tr("Download via gerenciador", "Download via manager"), fontSize = 18.sp) }
+    ) { Text(tr(R.string.download_via_manager), fontSize = 18.sp) }
     Spacer(Modifier.height(12.dp))
     for (i in 0..last) {
         val p = item.parts.firstOrNull { it.idx == i }
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(cs.surfaceVariant), contentAlignment = Alignment.Center) {
-                Icon(Ic.File, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(30.dp))
+                FileTypeIcon(item.name, Modifier.size(38.dp))
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text("pedaço #${i + 1}", fontSize = 18.sp)
-                Text(if (p != null) fmtSize(p.size) else "faltando — atualize a lista", fontSize = 13.sp, color = if (p != null) cs.onSurfaceVariant else cs.error)
+                Text(tr(R.string.part_x, i + 1), fontSize = 18.sp)
+                Text(if (p != null) fmtSize(p.size) else tr(R.string.missing_refresh_the_list), fontSize = 13.sp, color = if (p != null) cs.onSurfaceVariant else cs.error)
             }
             if (p != null) {
                 val t = tl.lastOrNull { !it.up && it.item?.msgId == p.msgId && it.item?.parts.isNullOrEmpty() }
                 when (t?.state) {
                     TState.Active, TState.Preparing -> CircularProgressIndicator(progress = { (t?.progress ?: 0f).coerceAtLeast(0.05f) }, modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
-                    TState.Done -> Icon(Ic.Check, "Baixado", tint = cs.primary, modifier = Modifier.size(28.dp))
+                    TState.Done -> Icon(Ic.Check, tr(R.string.downloaded), tint = cs.primary, modifier = Modifier.size(28.dp))
                     else -> IconButton(onClick = {
                         // Cada pedaço vira um arquivo avulso em Download/HeavenCloud (nome do pedaço, ex.: 0Filme.mkv).
                         val piece = item.copy(
@@ -4247,7 +4309,7 @@ private fun SplitSheetBody(item: VaultItem, vault: Vault, onDismiss: () -> Unit,
                             parts = emptyList(), partGid = "", thumbFileId = 0, isVideo = false,
                         )
                         vault.downloadToDevice(listOf(piece))
-                    }) { Icon(Ic.Download, "Baixar pedaço", tint = cs.primary, modifier = Modifier.size(28.dp)) }
+                    }) { Icon(Ic.Download, tr(R.string.download_part), tint = cs.primary, modifier = Modifier.size(28.dp)) }
                 }
             }
         }
@@ -4269,7 +4331,6 @@ private fun DeviceThumb(uri: Uri, modifier: Modifier) {
     Box(modifier.clip(RoundedCornerShape(14.dp)).background(cs.surfaceContainerHigh)) {
         val b = bmp
         if (b != null) androidx.compose.foundation.Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        LocalGif(uri, null, Modifier.fillMaxSize())
     }
 }
 
@@ -4300,7 +4361,7 @@ private fun BackupFolderCard(al: LocalAlbum, selected: Boolean, modifier: Modifi
         Spacer(Modifier.height(10.dp))
         Text(al.name, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 6.dp))
         Text(
-            if (al.total == 1) tr("1 item", "1 item") else tr("${al.total} itens", "${al.total} items"),
+            if (al.total == 1) tr(R.string.s_1_item) else tr(R.string.x_items, al.total),
             fontSize = 14.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
         )
     }
@@ -4313,6 +4374,7 @@ private fun SyncPage(app: VaultApp) {
     val cs = MaterialTheme.colorScheme
     val ctx = LocalContext.current
     val enabled by sync.enabled.collectAsState()
+    val wifiOnly by sync.wifiOnly.collectAsState()
     // ---- pastas do aparelho (MediaStore) ----
     val perms = remember {
         if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
@@ -4329,25 +4391,39 @@ private fun SyncPage(app: VaultApp) {
     Column(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 16.dp)) {
             item {
-                SettingsLabel(tr("Sincronização", "Sync"))
+                PageHeader()
+                SettingsLabel(tr(R.string.sync))
                 SettingsCard {
                     SettingsSwitchRow(
-                        tr("Sincronização automática", "Automatic sync"),
-                        tr("Fotos e vídeos novos das pastas abaixo são enviados sozinhos para a Galeria.", "New photos and videos in the folders below are uploaded to the Gallery automatically."),
+                        tr(R.string.automatic_sync),
+                        tr(R.string.new_photos_and_videos_in_the),
                         enabled,
                     ) { sync.setEnabled(it) }
+                    SettingsDivider()
+                    SettingsSwitchRow(
+                        tr(R.string.upload_on_wifi_only),
+                        tr(R.string.automatic_backup_waits_for_wifi),
+                        wifiOnly,
+                    ) { sync.setWifiOnly(it) }
                 }
-                SettingsLabel(tr("Pastas do aparelho", "Device folders"))
-                Text(
-                    tr("Estas pastas serão incluídas automaticamente no backup para a Galeria. As fotos e vídeos novos delas são enviados sozinhos.", "These folders are included automatically in the backup to the Gallery. New photos and videos in them are uploaded on their own."),
-                    fontSize = 13.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
-                )
+                var folderInfo by remember { mutableStateOf(false) }
+                Row(verticalAlignment = Alignment.Bottom) {
+                    SettingsLabel(tr(R.string.device_folders))
+                    InfoDot(folderInfo) { folderInfo = !folderInfo }
+                }
+                // Nome completo: dentro do LazyColumn a versão de ColumnScope não pode ser usada.
+                androidx.compose.animation.AnimatedVisibility(folderInfo) {
+                    Text(
+                        tr(R.string.these_folders_are_included_automatically_in),
+                        fontSize = 13.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                    )
+                }
             }
             if (!permOk) item {
                 Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(tr("Permita o acesso às fotos e vídeos para escolher as pastas do aparelho.", "Allow access to photos and videos to choose device folders."), color = cs.onSurfaceVariant)
+                    Text(tr(R.string.allow_access_to_photos_and_videos), color = cs.onSurfaceVariant)
                     Spacer(Modifier.height(8.dp))
-                    Button(onClick = { permLauncher.launch(perms) }) { Text(tr("Permitir acesso", "Allow access")) }
+                    Button(onClick = { permLauncher.launch(perms) }) { Text(tr(R.string.allow_access)) }
                 }
             } else if (albums == null) item {
                 Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -4374,11 +4450,11 @@ private fun SyncPage(app: VaultApp) {
                     if (want) on++
                     if (want != (al.key in before)) sync.setFolderBackup(al.key, want)
                 }
-                val msg = if (sync.enabled.value) tr("Backup salvo para $on pasta(s)", "Backup saved for $on folder(s)")
-                else tr("Pastas salvas. Ligue a sincronização automática para enviar.", "Folders saved. Turn on automatic sync to upload.")
+                val msg = if (sync.enabled.value) tr(R.string.backup_saved_for_x_folder_s, on)
+                else tr(R.string.folders_saved_turn_on_automatic_sync)
                 Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
             },
-        ) { Text(tr("Salvar e fazer backup", "Save and back up"), fontSize = 17.sp) }
+        ) { Text(tr(R.string.save_and_back_up), fontSize = 17.sp) }
     }
 }
 
@@ -4405,25 +4481,25 @@ private fun ChoiceRow(title: String, sub: String? = null, selected: Boolean, onC
 @Composable
 private fun ThemeSection(prefs: Prefs) {
     var showTheme by remember { mutableStateOf(false) }
-    val modes = listOf(2 to tr("Branco", "Light"), 1 to tr("Escuro", "Dark"), 0 to tr("Automático", "Automatic"))
-    SettingsLabel(tr("Tema", "Theme"))
+    val modes = listOf(2 to tr(R.string.light), 1 to tr(R.string.dark), 0 to tr(R.string.automatic))
+    SettingsLabel(tr(R.string.theme))
     SettingsCard {
-        SettingsValueRow(tr("Modo de Tema", "Theme mode"), modes.firstOrNull { it.first == prefs.theme }?.second ?: modes.last().second) { showTheme = true }
+        SettingsValueRow(tr(R.string.theme_mode), modes.firstOrNull { it.first == prefs.theme }?.second ?: modes.last().second) { showTheme = true }
         SettingsSegmented(modes, prefs.theme, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 14.dp)) { prefs.theme = it }
         SettingsDivider()
         val amoledOn = prefs.theme != 2
         SettingsSwitchRow(
-            tr("Modo AMOLED", "AMOLED mode"),
-            if (amoledOn) "Fundo preto puro no tema escuro (economiza bateria em tela OLED)" else "Vale só para o tema escuro",
+            tr(R.string.amoled_mode),
+            if (amoledOn) tr(R.string.pure_black_background_in_dark_theme) else tr(R.string.applies_to_dark_theme_only),
             prefs.amoled, enabled = amoledOn,
         ) { prefs.amoled = it }
     }
     if (showTheme) {
         GlassAlertDialog(
             onDismissRequest = { showTheme = false },
-            title = { Text(tr("Modo de Tema", "Theme mode")) },
+            title = { Text(tr(R.string.theme_mode)) },
             text = { Column { modes.forEach { (m, label) -> ChoiceRow(label, selected = prefs.theme == m) { prefs.theme = m; showTheme = false } } } },
-            confirmButton = { TextButton(onClick = { showTheme = false }) { Text(tr("Fechar", "Close")) } },
+            confirmButton = { TextButton(onClick = { showTheme = false }) { Text(tr(R.string.close)) } },
         )
     }
 }
@@ -4457,18 +4533,18 @@ private fun LiteAndFontSection(prefs: Prefs) {
         val tmp = File(dir, "custom.tmp")
         runCatching {
             ctx.contentResolver.openInputStream(uri)!!.use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
-            if (tmp.length() > 25L * 1024 * 1024) error("Arquivo grande demais para ser uma fonte")
-            if (android.graphics.Typeface.Builder(tmp).build() == null) error("Esse arquivo não é uma fonte válida (use .ttf ou .otf)")
+            if (tmp.length() > 25L * 1024 * 1024) error(tr(R.string.file_is_too_big_to_be))
+            if (android.graphics.Typeface.Builder(tmp).build() == null) error(tr(R.string.this_file_isn_t_a_valid))
             val dst = File(dir, "custom.ttf")
             if (dst.exists()) dst.delete()
-            if (!tmp.renameTo(dst)) error("Não foi possível guardar a fonte")
+            if (!tmp.renameTo(dst)) error(tr(R.string.couldn_t_save_the_font))
         }.onSuccess {
             prefs.fontRev = prefs.fontRev + 1
             prefs.fontMode = 3
-            Toast.makeText(ctx, "Fonte aplicada", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, tr(R.string.font_applied), Toast.LENGTH_SHORT).show()
         }.onFailure {
             runCatching { tmp.delete() }
-            Toast.makeText(ctx, it.message ?: "Não foi possível usar essa fonte", Toast.LENGTH_LONG).show()
+            Toast.makeText(ctx, it.message ?: tr(R.string.couldn_t_use_this_font), Toast.LENGTH_LONG).show()
         }
     }
     val hasCustom = remember(prefs.fontRev) { File(ctx.filesDir, "fonts/custom.ttf").exists() }
@@ -4479,9 +4555,9 @@ private fun LiteAndFontSection(prefs: Prefs) {
     var showGlass by remember { mutableStateOf(false) }
 
     SettingsValueRow(
-        "Fonte",
-        when (prefs.fontMode) { 1 -> "Serifada"; 2 -> "Monoespaçada"; 3 -> if (hasCustom) "Personalizada" else "Padrão do Sistema"; else -> "Padrão do Sistema" },
-        sub = if (hasCustom) "Personalizada" else null,
+        tr(R.string.font),
+        when (prefs.fontMode) { 1 -> tr(R.string.serif); 2 -> tr(R.string.monospace); 3 -> if (hasCustom) tr(R.string.custom) else tr(R.string.system_default_2); else -> tr(R.string.system_default_2) },
+        sub = if (hasCustom) tr(R.string.custom) else null,
     ) { showFont = true }
     SettingsDivider()
     // Tocar no texto abre as três opções (inclui "Automático"); a chave liga ou desliga direto.
@@ -4490,48 +4566,48 @@ private fun LiteAndFontSection(prefs: Prefs) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text("Liquid Glass", fontSize = 17.sp)
-            Text(
-                when (prefs.liteMode) {
-                    1 -> "Desativado · preto sólido"
-                    2 -> "Ativado"
-                    else -> "Automático · agora " + if (liteNow) "desativado" else "ativo"
-                },
-                fontSize = 13.sp, color = cs.onSurfaceVariant,
-            )
+            var info by remember { mutableStateOf(false) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Liquid Glass", fontSize = 17.sp)
+                InfoDot(info, Modifier.padding(start = 2.dp)) { info = !info }
+            }
+            AnimatedVisibility(info) {
+                Text(
+                    when (prefs.liteMode) {
+                        1 -> tr(R.string.off_solid_black)
+                        2 -> tr(R.string.on)
+                        else -> tr(R.string.automatic_now) + if (liteNow) tr(R.string.off) else tr(R.string.on_2)
+                    },
+                    fontSize = 13.sp, color = cs.onSurfaceVariant,
+                )
+            }
         }
         Spacer(Modifier.width(12.dp))
         SettingsSwitch(checked = !liteNow, onCheckedChange = { prefs.liteMode = if (it) 2 else 1 })
     }
-    SettingsDivider()
-    SettingsSwitchRow(
-        tr("Animar GIFs", "Animate GIFs"),
-        tr("Reproduz os GIFs em todo o app. Desative para reduzir o atraso e o uso de dados.", "Play GIFs across the app. Turn off to reduce lag and data use."),
-        prefs.animateGifs,
-    ) { prefs.animateGifs = it }
 
     if (showFont) {
         GlassAlertDialog(
             onDismissRequest = { showFont = false },
-            title = { Text(tr("Fonte", "Font")) },
+            title = { Text(tr(R.string.font)) },
             text = {
                 Column {
-                    FontOption("Serifada", "Aa Bb Cc 0123456789", FontFamily.Serif, prefs.fontMode == 1) { prefs.fontMode = 1; showFont = false }
-                    FontOption("Monoespaçada", "Aa Bb Cc 0123456789", FontFamily.Monospace, prefs.fontMode == 2) { prefs.fontMode = 2; showFont = false }
+                    FontOption(tr(R.string.serif), "Aa Bb Cc 0123456789", FontFamily.Serif, prefs.fontMode == 1) { prefs.fontMode = 1; showFont = false }
+                    FontOption(tr(R.string.monospace), "Aa Bb Cc 0123456789", FontFamily.Monospace, prefs.fontMode == 2) { prefs.fontMode = 2; showFont = false }
                     FontOption(
-                        "Personalizada",
-                        if (hasCustom) "Aa Bb Cc 0123456789" else "Escolher um arquivo .ttf ou .otf",
+                        tr(R.string.custom),
+                        if (hasCustom) "Aa Bb Cc 0123456789" else tr(R.string.choose_a_ttf_or_otf_file),
                         customFamily, prefs.fontMode == 3 && hasCustom,
                     ) {
                         if (hasCustom) { prefs.fontMode = 3; showFont = false } else fontPicker.launch(arrayOf("*/*"))
                     }
                     if (hasCustom) {
-                        TextButton(onClick = { fontPicker.launch(arrayOf("*/*")) }) { Text(tr("Trocar arquivo de fonte", "Change font file")) }
+                        TextButton(onClick = { fontPicker.launch(arrayOf("*/*")) }) { Text(tr(R.string.change_font_file)) }
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showFont = false }) { Text(tr("Fechar", "Close")) } },
-            dismissButton = { TextButton(onClick = { prefs.fontMode = 0; showFont = false }) { Text(tr("Padrão do sistema", "System default")) } },
+            confirmButton = { TextButton(onClick = { showFont = false }) { Text(tr(R.string.close)) } },
+            dismissButton = { TextButton(onClick = { prefs.fontMode = 0; showFont = false }) { Text(tr(R.string.system_default)) } },
         )
     }
 
@@ -4541,42 +4617,49 @@ private fun LiteAndFontSection(prefs: Prefs) {
             title = { Text("Liquid Glass") },
             text = {
                 Column {
-                    ChoiceRow("Automático", "Ativo apenas fora da economia de bateria", prefs.liteMode == 0) { prefs.liteMode = 0 }
-                    ChoiceRow("Ativado", "Efeito de vidro e desfoque sempre ligados", prefs.liteMode == 2) { prefs.liteMode = 2 }
-                    ChoiceRow("Desativado", "Barras e botões ficam em preto sólido, sem desfoque", prefs.liteMode == 1) { prefs.liteMode = 1 }
+                    ChoiceRow(tr(R.string.automatic), tr(R.string.active_only_outside_battery_saver), prefs.liteMode == 0) { prefs.liteMode = 0 }
+                    ChoiceRow(tr(R.string.on), tr(R.string.glass_and_blur_effect_always_on), prefs.liteMode == 2) { prefs.liteMode = 2 }
+                    ChoiceRow(tr(R.string.off_2), tr(R.string.bars_and_buttons_are_solid_black), prefs.liteMode == 1) { prefs.liteMode = 1 }
                 }
             },
-            confirmButton = { TextButton(onClick = { showGlass = false }) { Text(tr("Fechar", "Close")) } },
+            confirmButton = { TextButton(onClick = { showGlass = false }) { Text(tr(R.string.close)) } },
         )
     }
 }
 
 @Composable
-private fun AccentPage(prefs: Prefs) {
-    // A cor de destaque é fixa (azul-aço frio, #7DD3FC): aqui ficam o modo leve, a fonte e a exibição da Galeria.
+private fun AccentPage(prefs: Prefs, accent: Int, onAccent: (Int) -> Unit) {
+    // Tema, cor de destaque, modo leve, fonte e exibição da Galeria.
     var showView by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+    var showStories by remember { mutableStateOf(false) }
+    if (showStories) StoryCardsScreen(prefs) { showStories = false }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = LocalPagePad.current)) {
+        PageHeader()
         ThemeSection(prefs)
-        SettingsLabel(tr("Personalização", "Personalization"))
+        SettingsLabel(tr(R.string.accent_color))
+        SettingsCard { AccentPicker(accent, onAccent) }
+        SettingsLabel(tr(R.string.personalization))
         SettingsCard {
             LiteAndFontSection(prefs)
             SettingsDivider()
-            val view = if (prefs.galleryMosaic) tr("Mosaico", "Mosaic") else tr("Grade", "Grid")
-            SettingsValueRow(tr("Exibição da Galeria", "Gallery view"), view, sub = view) { showView = true }
+            val view = if (prefs.galleryMosaic) tr(R.string.mosaic) else tr(R.string.grid)
+            SettingsValueRow(tr(R.string.gallery_view), view, sub = view) { showView = true }
+            SettingsDivider()
+            SettingsValueRow(tr(R.string.story_cards), tr(if (prefs.storyCards) R.string.on else R.string.off_2), sub = tr(R.string.cards_at_the_top_of_the)) { showStories = true }
         }
         Spacer(Modifier.height(12.dp))
     }
     if (showView) {
         GlassAlertDialog(
             onDismissRequest = { showView = false },
-            title = { Text(tr("Exibição da Galeria", "Gallery view")) },
+            title = { Text(tr(R.string.gallery_view)) },
             text = {
                 Column {
-                    ChoiceRow(tr("Grade", "Grid"), tr("Miniaturas quadradas, todas do mesmo tamanho", "Square thumbnails, all the same size"), !prefs.galleryMosaic) { prefs.galleryMosaic = false }
-                    ChoiceRow(tr("Mosaico", "Mosaic"), tr("Linhas com a proporção de cada foto (retrato, paisagem); a pinça ajusta a densidade", "Rows that keep each photo's shape; pinch adjusts density"), prefs.galleryMosaic) { prefs.galleryMosaic = true }
+                    ChoiceRow(tr(R.string.grid), tr(R.string.square_thumbnails_all_the_same_size), !prefs.galleryMosaic) { prefs.galleryMosaic = false }
+                    ChoiceRow(tr(R.string.mosaic), tr(R.string.rows_that_keep_each_photo_s), prefs.galleryMosaic) { prefs.galleryMosaic = true }
                 }
             },
-            confirmButton = { TextButton(onClick = { showView = false }) { Text(tr("Fechar", "Close")) } },
+            confirmButton = { TextButton(onClick = { showView = false }) { Text(tr(R.string.close)) } },
         )
     }
 }
@@ -4607,31 +4690,32 @@ fun MenuScreen(app: VaultApp, dark: Boolean, accent: Int, onAccent: (Int) -> Uni
     var confirmLogout by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    // Ao abrir ou fechar uma subtela a barra volta expandida (ela só encolhe rolando o menu principal).
+    // Ao abrir ou fechar uma subtela a barra volta expandida; ela encolhe ao rolar.
     LaunchedEffect(page) { chrome.visible = true }
     val p = page
     if (p != null) {
-        SubPage(p, app, accent, onAccent, onBack = { page = null })
+        SubPage(p, app, accent, onAccent, chromeConn, onBack = { page = null })
         return
     }
 
     val menuLoading by app.vault.loading.collectAsState()
     PullToRefreshBox(isRefreshing = menuLoading, onRefresh = onRefresh, modifier = Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize().nestedScroll(chromeConn).vaultHazeSource(hz).statusBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 130.dp)) {
-        val trTotals by app.vault.transferTotals.collectAsState()
-        val nDone = trTotals.dlDone
+    Column(Modifier.fillMaxSize().nestedScroll(chromeConn).vaultHazeSource(hz).verticalScroll(rememberScrollState()).statusBarsPadding().padding(horizontal = 16.dp).padding(bottom = 130.dp)) {
         val all by app.vault.items.collectAsState()
         val name by app.vault.meName.collectAsState()
         val avatar by app.vault.meAvatar.collectAsState()
         val busy by app.vault.loading.collectAsState()
         val transfers by app.vault.transfers.collectAsState()
         val moving = transfers.any { it.state == TState.Active || it.state == TState.Preparing }
-        val stats = remember(all) {
-            val g = all.filter { it.showInGallery && it.folder.isEmpty() }
-            val ph = g.filter { !it.isVideo }
-            val vd = g.filter { it.isVideo }
-            val ot = all.filter { !(it.showInGallery && it.folder.isEmpty()) }
-            listOf(ph.size to ph.sumOf { it.size }, vd.size to vd.sumOf { it.size }, ot.size to ot.sumOf { it.size })
+        val stats by produceState(lastMenuStats, all) {
+            value = withContext(Dispatchers.Default) {
+                val g = all.filter { it.showInGallery && it.folder.isEmpty() }
+                val ph = g.filter { !it.isVideo }
+                val vd = g.filter { it.isVideo }
+                val ot = all.filter { !(it.showInGallery && it.folder.isEmpty()) }
+                listOf(ph.size to ph.sumOf { it.size }, vd.size to vd.sumOf { it.size }, ot.size to ot.sumOf { it.size })
+            }
+            lastMenuStats = value
         }
         val totalBytes = stats.sumOf { it.second }
         val nf = remember { java.text.NumberFormat.getIntegerInstance() }
@@ -4652,7 +4736,7 @@ fun MenuScreen(app: VaultApp, dark: Boolean, accent: Int, onAccent: (Int) -> Uni
                 ) {
                     Icon(Ic.Cloud, null, tint = cs.primary, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(10.dp))
-                    Text(if (busy || moving) tr("Sincronizando...", "Syncing...") else tr("Sincronizado", "Synced"), fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text(if (busy || moving) tr(R.string.syncing) else tr(R.string.synced), fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }
@@ -4666,7 +4750,7 @@ fun MenuScreen(app: VaultApp, dark: Boolean, accent: Int, onAccent: (Int) -> Uni
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Ic.Cloud, null, tint = cs.onSurface, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(10.dp))
-                Text(tr("Armazenamento", "Storage"), fontSize = 16.sp, maxLines = 1, modifier = Modifier.weight(1f))
+                Text(tr(R.string.storage), fontSize = 16.sp, maxLines = 1, modifier = Modifier.weight(1f))
                 Text("${fmtSize(totalBytes)} usado · ilimitado", fontSize = 12.sp, maxLines = 1, color = cs.onSurfaceVariant)
                 Icon(Ic.ChevronRight, null, tint = cs.onSurfaceVariant.copy(alpha = 0.5f), modifier = Modifier.size(18.dp))
             }
@@ -4676,13 +4760,13 @@ fun MenuScreen(app: VaultApp, dark: Boolean, accent: Int, onAccent: (Int) -> Uni
                 if (totalBytes > 0) {
                     Box(
                         Modifier.fillMaxWidth(0.2f).fillMaxHeight().clip(Pill)
-                            .background(Brush.horizontalGradient(listOf(Color(0xFF4D8DFF), Color(0xFF3CD6D6)))),
+                            .background(Brush.horizontalGradient(listOf(cs.primary, androidx.compose.ui.graphics.lerp(cs.primary, Color.White, 0.35f)))),
                     )
                 }
             }
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth()) {
-                listOf(tr("Fotos", "Photos"), tr("Vídeos", "Videos"), tr("Arquivos", "Files")).forEachIndexed { i, label ->
+                listOf(tr(R.string.photos), tr(R.string.videos), tr(R.string.files)).forEachIndexed { i, label ->
                     Row(Modifier.weight(1f), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                         Text(nf.format(stats[i].first), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                         Spacer(Modifier.width(4.dp))
@@ -4693,38 +4777,39 @@ fun MenuScreen(app: VaultApp, dark: Boolean, accent: Int, onAccent: (Int) -> Uni
         }
 
         // ---------- preferências ----------
-        SettingsLabel(tr("Preferências do App", "App preferences"))
+        SettingsLabel(tr(R.string.app_preferences))
         SettingsCard {
-            MenuItem(Ic.Palette, tr("Aparência", "Appearance"), tr("Modo escuro, fontes", "Dark mode, fonts"), fullDivider = true) { page = MenuPage.Accent }
-            MenuItem(Ic.Sync, tr("Backup e sincronização", "Backup and sync"), tr("Envio automático de pastas", "Automatic folder upload"), fullDivider = true) { page = MenuPage.Sync }
-            MenuItem(Ic.Download, tr("Transferências", "Transfers"), tr("Downloads e envios", "Downloads and uploads"), fullDivider = true) { page = MenuPage.Transfers }
-            MenuItem(Ic.Lock, tr("Segurança", "Security"), if (app.prefs.lockEnabled) tr("Bloqueio ativo", "Lock enabled") else tr("Bloqueio com digital ou padrão", "Fingerprint or pattern lock"), fullDivider = true) { page = MenuPage.Security }
-            MenuItem(Ic.Science, tr("Experimental", "Experimental"), tr("Acelerar download e upload", "Speed up downloads and uploads"), divider = false) { page = MenuPage.Experimental }
+            MenuItem(Ic.Palette, tr(R.string.appearance), tr(R.string.dark_mode_fonts), fullDivider = true) { page = MenuPage.Accent }
+            MenuItem(Ic.Sync, tr(R.string.backup_and_sync), tr(R.string.automatic_folder_upload), fullDivider = true) { page = MenuPage.Sync }
+            MenuItem(Ic.Download, tr(R.string.transfers), tr(R.string.downloads_and_uploads), fullDivider = true) { page = MenuPage.Transfers }
+            MenuItem(Ic.Lock, tr(R.string.security), if (app.prefs.lockEnabled) tr(R.string.lock_enabled) else tr(R.string.fingerprint_or_pattern_lock), fullDivider = true) { page = MenuPage.Security }
+            MenuItem(Ic.Science, tr(R.string.experimental), tr(R.string.speed_up_downloads_and_uploads), divider = false) { page = MenuPage.Experimental }
         }
 
-        SettingsLabel(tr("Mais", "More"))
+        SettingsLabel(tr(R.string.more))
         SettingsCard {
             if (!ignoring) {
-                MenuItem(Ic.Bolt, tr("Bateria em segundo plano", "Background battery use"), tr("Permitir para os envios continuarem com a tela apagada", "Allow uploads to continue with the screen off"), fullDivider = true) {
+                MenuItem(Ic.Bolt, tr(R.string.background_battery_use), tr(R.string.allow_uploads_to_continue_with_the), fullDivider = true) {
                     runCatching {
                         ctx.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}")))
                     }
                 }
             }
-            MenuItem(Ic.Info, tr("Sobre", "About"), fullDivider = true) { page = MenuPage.About }
-            MenuItem(Ic.Power, tr("Sair", "Sign out"), tr("Segure para sair da conta", "Hold to sign out"), danger = true, divider = false, onLong = { confirmLogout = true }) {
-                Toast.makeText(ctx, tr("Segure para sair da conta", "Hold to sign out"), Toast.LENGTH_SHORT).show()
+            MenuItem(Ic.Info, tr(R.string.about), if (Updates.available != null) tr(R.string.new_version_available) else null, fullDivider = true) { page = MenuPage.About }
+            MenuItem(Ic.Power, tr(R.string.sign_out), tr(R.string.hold_to_sign_out), danger = true, divider = false, onLong = { confirmLogout = true }) {
+                Toast.makeText(ctx, tr(R.string.hold_to_sign_out), Toast.LENGTH_SHORT).show()
             }
         }
     }
+    TopFade(Modifier.align(Alignment.TopCenter))
     }
     if (confirmLogout) {
         GlassAlertDialog(
             onDismissRequest = { confirmLogout = false },
-            title = { Text(tr("Sair da conta?", "Sign out?")) },
-            text = { Text("Seus arquivos continuam nas Mensagens salvas do Telegram. Ao entrar de novo, tudo reaparece.") },
-            confirmButton = { TextButton(onClick = { confirmLogout = false; scope.launch { runCatching { app.td.logout() } } }) { Text(tr("Sair", "Sign out")) } },
-            dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text(tr("Cancelar", "Cancel")) } },
+            title = { Text(tr(R.string.sign_out_2)) },
+            text = { Text(tr(R.string.your_files_stay_in_telegram_saved)) },
+            confirmButton = { TextButton(onClick = { confirmLogout = false; scope.launch { runCatching { app.td.logout() } } }) { Text(tr(R.string.sign_out)) } },
+            dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text(tr(R.string.cancel)) } },
         )
     }
 }
@@ -4775,50 +4860,64 @@ private fun MenuItem(icon: ImageVector, title: String, sub: String? = null, dang
 }
 
 @Composable
-private fun SubPage(page: MenuPage, app: VaultApp, accent: Int, onAccent: (Int) -> Unit, onBack: () -> Unit) {
+private fun SubPage(page: MenuPage, app: VaultApp, accent: Int, onAccent: (Int) -> Unit, scrollConn: androidx.compose.ui.input.nestedscroll.NestedScrollConnection, onBack: () -> Unit) {
     val vault = app.vault
     val cs = MaterialTheme.colorScheme
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val title = when (page) {
-        MenuPage.Transfers -> tr("Transferências", "Transfers")
-        MenuPage.Storage -> tr("Dados e armazenamento", "Data and storage")
-        MenuPage.Sync -> tr("Sincronização", "Sync")
-        MenuPage.Accent -> tr("Aparência", "Appearance")
-        MenuPage.Security -> tr("Segurança", "Security")
-        MenuPage.Experimental -> tr("Experimental", "Experimental")
-        MenuPage.About -> tr("Sobre", "About")
+        MenuPage.Transfers -> tr(R.string.transfers)
+        MenuPage.Storage -> tr(R.string.data_and_storage)
+        MenuPage.Sync -> tr(R.string.sync)
+        MenuPage.Accent -> tr(R.string.appearance)
+        MenuPage.Security -> tr(R.string.security)
+        MenuPage.Experimental -> tr(R.string.experimental)
+        MenuPage.About -> tr(R.string.about)
     }
     // O espaço da barra de baixo fica FORA do cartão (aqui), então o cartão acompanha o conteúdo e não sobra vazio dentro dele.
-    Column(Modifier.fillMaxSize().background(cs.background).statusBarsPadding().padding(horizontal = 16.dp).padding(bottom = if (page == MenuPage.Transfers) 0.dp else 104.dp)) {
-        SettingsHeader(title, onBack)
-        // Cada tela monta seus próprios cartões; Transferências e Sincronização ocupam a altura toda.
-        val cardMod = if (page == MenuPage.Transfers) Modifier.fillMaxSize()
-        else if (page == MenuPage.Sync) Modifier.fillMaxWidth().weight(1f)
-        else Modifier.fillMaxWidth().weight(1f, fill = false)
-        Column(cardMod) {
-        when (page) {
-            MenuPage.Transfers -> TransfersPage(vault, side = 0.dp)
-            MenuPage.Storage -> StoragePage(app)
-            MenuPage.Sync -> SyncPage(app)
-            MenuPage.Accent -> AccentPage(app.prefs)
-            MenuPage.Security -> SecurityPage(app)
-            MenuPage.Experimental -> ExperimentalPage(app.prefs)
-            MenuPage.About -> Column(Modifier.verticalScroll(rememberScrollState())) {
-                SettingsLabel(tr("Aplicativo", "App"))
-                SettingsCard { Column(Modifier.padding(16.dp)) {
-                Text("Heaven Cloud 1.1 estável", fontSize = 18.sp)
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Seus arquivos ficam nas Mensagens salvas da sua conta do Telegram. As pastas são virtuais: ficam guardadas na legenda de cada arquivo (ex.: /Filmes). " +
-                        "Se você mexer nas Mensagens salvas pelo Telegram, use Atualizar lista aqui.",
-                    color = cs.onSurfaceVariant,
-                )
-                } }
+    // Sem faixa preta embaixo: cada tela rola até o fim e ganha o espaço da barra de vidro como folga no fim do próprio conteúdo
+    // (LocalPagePad). Só Sincronização, que tem um botão fixo no rodapé, continua reservando esse espaço.
+    val barPad = 104.dp
+    val outerBottom = if (page == MenuPage.Sync) barPad else 0.dp
+    val lite = LocalLite.current
+    val glass = remember { GlassStyle() }
+    val pageBackdrop = rememberLayerBackdrop()
+    CompositionLocalProvider(
+        LocalPagePad provides (if (page == MenuPage.Sync || page == MenuPage.Transfers) 0.dp else barPad),
+        LocalPageTitle provides title,
+    ) {
+    Box(Modifier.fillMaxSize().background(cs.background)) {
+        // O conteúdo ocupa a tela toda e passa por baixo do botão de voltar e da barra de vidro (que encolhe ao rolar).
+        Column(
+            Modifier.fillMaxSize().then(if (lite) Modifier else Modifier.layerBackdrop(pageBackdrop)).background(cs.background)
+                .nestedScroll(scrollConn).padding(horizontal = 16.dp).padding(bottom = outerBottom),
+        ) {
+            when (page) {
+                MenuPage.Transfers -> TransfersPage(vault, side = 0.dp)
+                MenuPage.Storage -> StoragePage(app)
+                MenuPage.Sync -> SyncPage(app)
+                MenuPage.Accent -> AccentPage(app.prefs, accent, onAccent)
+                MenuPage.Security -> SecurityPage(app)
+                MenuPage.Experimental -> ExperimentalPage(app.prefs)
+                MenuPage.About -> AboutPage(app.prefs)
             }
         }
+        TopFade(Modifier.align(Alignment.TopCenter))
+        Box(Modifier.align(Alignment.TopStart).statusBarsPadding().padding(start = 12.dp, top = 6.dp)) {
+            LiquidGlassIconButton(onClick = onBack, backdrop = pageBackdrop, style = glass, active = false, size = 46.dp) {
+                Icon(Ic.Back, tr(R.string.back), tint = cs.onSurface)
+            }
         }
     }
+    }
+}
+
+/** Esmaece o que rola por baixo da barra de status, no topo das configurações. */
+@Composable
+private fun TopFade(modifier: Modifier) {
+    val bg = MaterialTheme.colorScheme.background
+    val status = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    Box(modifier.fillMaxWidth().height(status + 24.dp).background(Brush.verticalGradient(0f to bg, 0.6f to bg.copy(alpha = 0.85f), 1f to Color.Transparent)))
 }
 
 // ======================================================================
@@ -4829,16 +4928,26 @@ private fun SubPage(page: MenuPage, app: VaultApp, accent: Int, onAccent: (Int) 
 private fun ExperimentalPage(prefs: Prefs) {
     var speedDl by remember { mutableStateOf(prefs.speedDownload) }
     var speedUl by remember { mutableStateOf(prefs.speedUpload) }
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-        SettingsLabel(tr("Velocidade", "Speed"))
+    var stream by remember { mutableStateOf(prefs.streamMedia) }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = LocalPagePad.current)) {
+        PageHeader()
+        SettingsLabel(tr(R.string.speed))
         SettingsCard {
-            SettingsSwitchRow(tr("Acelerar download", "Speed up downloads"), tr("Se causar lentidão, desative.", "Turn off if things slow down."), speedDl) {
+            SettingsSwitchRow(tr(R.string.speed_up_downloads), tr(R.string.turn_off_if_things_slow_down), speedDl) {
                 speedDl = it; prefs.speedDownload = it
             }
             SettingsDivider()
-            SettingsSwitchRow(tr("Acelerar upload", "Speed up uploads"), tr("Se causar lentidão, desative.", "Turn off if things slow down."), speedUl) {
+            SettingsSwitchRow(tr(R.string.speed_up_uploads), tr(R.string.turn_off_if_things_slow_down), speedUl) {
                 speedUl = it; prefs.speedUpload = it
             }
+        }
+        SettingsLabel(tr(R.string.playback))
+        SettingsCard {
+            SettingsSwitchRow(
+                tr(R.string.instant_media_streaming),
+                tr(R.string.stream_your_cloud_videos_and_music),
+                stream,
+            ) { stream = it; prefs.streamMedia = it }
         }
     }
 }
@@ -4857,7 +4966,7 @@ class PickFilesContract : androidx.activity.result.contract.ActivityResultContra
             if (input.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, input.toTypedArray())
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         }
-        return Intent.createChooser(base, tr("Carregar de…", "Load from…"))
+        return Intent.createChooser(base, tr(R.string.load_from))
     }
 
     override fun parseResult(resultCode: Int, intent: Intent?): List<Uri> {
@@ -4892,13 +5001,13 @@ private fun CoverPickerDialog(folder: String, all: List<VaultItem>, hasCover: Bo
         if (t.isEmpty()) base else base.filter { it.name.contains(t, true) || it.folder.contains(t, true) || it.labels.contains(t, true) }
     }
     GlassSheet(onDismiss) {
-            Text(tr("Miniatura da pasta", "Folder thumbnail"), fontSize = 20.sp)
+            Text(tr(R.string.folder_thumbnail), fontSize = 20.sp)
             Text(
-                "Toque na foto ou vídeo que vai aparecer no ícone de “${folder.substringAfterLast('/')}”.",
+                tr(R.string.tap_the_photo_or_video_to, folder.substringAfterLast('/')),
                 fontSize = 13.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, bottom = 10.dp),
             )
             Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(false to "Desta pasta (${inFolder.size})", true to "Todo o cofre (${everything.size})").forEach { (whole, label) ->
+                listOf(false to tr(R.string.this_folder_x, inFolder.size), true to tr(R.string.whole_vault_x, everything.size)).forEach { (whole, label) ->
                     val on = wholeVault == whole
                     Text(
                         label, fontSize = 14.sp, color = if (on) cs.onPrimaryContainer else cs.onSurface,
@@ -4908,12 +5017,12 @@ private fun CoverPickerDialog(folder: String, all: List<VaultItem>, hasCover: Bo
                 }
             }
             OutlinedTextField(
-                q, { q = it }, singleLine = true, label = { Text(tr("Pesquisar por nome, pasta ou etiqueta", "Search by name, folder or tag")) },
+                q, { q = it }, singleLine = true, label = { Text(tr(R.string.search_by_name_folder_or_tag)) },
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
             )
             if (media.isEmpty()) {
                 Text(
-                    if (q.isNotBlank()) "Nada encontrado." else if (wholeVault) "O cofre ainda não tem fotos nem vídeos." else "Esta pasta ainda não tem fotos nem vídeos. Toque em “Todo o cofre” para escolher qualquer imagem.",
+                    if (q.isNotBlank()) tr(R.string.nothing_found) else if (wholeVault) tr(R.string.the_vault_has_no_photos_or) else tr(R.string.this_folder_has_no_photos_or),
                     color = cs.onSurfaceVariant, modifier = Modifier.weight(1f).padding(8.dp),
                 )
             } else {
@@ -4927,8 +5036,8 @@ private fun CoverPickerDialog(folder: String, all: List<VaultItem>, hasCover: Bo
                 }
             }
             Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
-                if (hasCover) TextButton(onClick = { onPick(null) }) { Text(tr("Remover miniatura", "Remove thumbnail")) }
-                TextButton(onClick = onDismiss) { Text(tr("Cancelar", "Cancel")) }
+                if (hasCover) TextButton(onClick = { onPick(null) }) { Text(tr(R.string.remove_thumbnail)) }
+                TextButton(onClick = onDismiss) { Text(tr(R.string.cancel)) }
             }
     }
 }
@@ -4944,7 +5053,7 @@ private val DEVICE_DIRS = setOf(
     "download", "downloads", "camera", "dcim", "pictures", "movies", "documents", "screenshots", "screenrecorder",
     "screen recordings", "screenrecords", "whatsapp images", "whatsapp video", "whatsapp animated gifs", "telegram",
     "instagram", "facebook", "messenger", "twitter", "snapseed", "restored", "bluetooth", "recordings",
-    "armazenamento interno",
+    "armazenamento interno", "internal storage",
 )
 
 /** Álbum criado pela pessoa (ou antigo, sem marca e sem nome de pasta do Android). */
@@ -4957,11 +5066,40 @@ private fun isUserAlbum(title: String, items: List<VaultItem>, created: Set<Stri
 /** Mesma normalização do nome de álbum usada por Vault.setOrigin. */
 private fun albumKey(n: String): String = n.replace(Regex("[\\r\\n]+"), " ").trim().take(80)
 
+// Últimos totais calculados: reabrir a aba mostra o valor na hora, sem piscar zero.
+private var lastFilesUsed = 0L
+private var lastDupExtra = 0
+private var lastMenuStats = List(3) { 0 to 0L }
+private var lastUserAlbums: List<HubGroup> = emptyList()
+
+private class ResultRows(
+    val group: String?, val media: List<VaultItem>, val files: List<VaultItem>,
+    val rows: List<GRow>, val positions: Map<Long, Int>,
+    val idsByDay: Map<Int, List<Long>>, val idsByMonth: Map<Int, List<Long>>,
+)
+
+private fun buildResultRows(group: String?, results: List<VaultItem>, mosaic: Boolean, cols: Int): ResultRows {
+    val (media, files) = results.partition { it.isMedia }
+    val out = ArrayList<GRow>(media.size + 32)
+    var last = Int.MIN_VALUE
+    for (m in media) {
+        val d = dayKey(m.date)
+        if (d != last) { out.add(GHeader(fmtDay(m.date), d, out.size)); last = d }
+        out.add(GCell(m))
+    }
+    val rows = if (mosaic && group != "sc:doc") toMosaic(out, cols) else out
+    return ResultRows(
+        group, media, files, rows, media.withIndex().associate { it.value.msgId to it.index },
+        media.groupBy({ dayKey(it.date) }, { it.msgId }), media.groupBy({ monthOfDay(dayKey(it.date)) }, { it.msgId }),
+    )
+}
+
 private class HubData(
     val origins: List<HubGroup>,
     val shortcuts: List<HubGroup> = emptyList(),
+    val places: HubGroup? = null, // fotos e vídeos com localização
 ) {
-    val byId: Map<String, HubGroup> by lazy { (origins + shortcuts).associateBy { it.id } }
+    val byId: Map<String, HubGroup> by lazy { (origins + shortcuts + listOfNotNull(places)).associateBy { it.id } }
 }
 
 private fun buildHub(all: List<VaultItem>): HubData {
@@ -4971,16 +5109,18 @@ private fun buildHub(all: List<VaultItem>): HubData {
         .map { (k, v) -> HubGroup("origin:$k", k, v) }.sortedByDescending { it.items.size }
     // Tipos de mídia: olham o cofre todo (inclusive pastas e arquivos), não só a tela inicial da Galeria.
     val shortcuts = listOf(
-        HubGroup("sc:video", tr("Vídeos", "Videos"), all.filter { it.isVideo }),
+        HubGroup("sc:video", tr(R.string.videos), all.filter { it.isVideo }),
         HubGroup("sc:gif", "GIFs", all.filter { it.mime == "image/gif" }),
         HubGroup("sc:pdf", "PDFs", all.filter { it.mime == "application/pdf" || it.name.endsWith(".pdf", true) }),
-        HubGroup("sc:doc", tr("Documentos", "Documents"), all.filter { isDocument(it) }),
-        HubGroup("sc:fav", tr("Favoritos", "Favorites"), all.filter { it.fav }),
-        HubGroup("sc:photo", tr("Fotos", "Photos"), all.filter { it.isImage && it.mime != "image/gif" }),
+        HubGroup("sc:doc", tr(R.string.documents), all.filter { isDocument(it) }),
+        HubGroup("sc:music", tr(R.string.music), all.filter { isAudioFile(it) }),
+        HubGroup("sc:fav", tr(R.string.favorites), all.filter { it.fav }),
+        HubGroup("sc:photo", tr(R.string.photos), all.filter { it.isImage && it.mime != "image/gif" }),
     )
     // Tipos de mídia: o tipo do último envio vem primeiro (data da mensagem mais recente de cada tipo).
     val byLastUpload = shortcuts.sortedByDescending { g -> g.items.maxOfOrNull { it.sentAt } ?: 0 }
-    return HubData(origins, byLastUpload)
+    val places = HubGroup("sc:place", tr(R.string.places), all.filter { it.isMedia && it.mime != "image/gif" && it.geo.isNotBlank() })
+    return HubData(origins, byLastUpload, places)
 }
 
 private val DOC_MIMES = setOf(
@@ -4998,7 +5138,7 @@ private fun isDocument(x: VaultItem): Boolean {
     return x.name.substringAfterLast('.', "").lowercase() in DOC_EXTS
 }
 
-private fun fmtCount(n: Int): String = String.format(java.util.Locale("pt", "BR"), "%,d", n)
+private fun fmtCount(n: Int): String = String.format(java.util.Locale.getDefault(), "%,d", n)
 
 @Composable
 private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: Prefs, onRefresh: () -> Unit, onClose: () -> Unit) {
@@ -5048,8 +5188,18 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var focusTick by remember { mutableIntStateOf(0) }
     // Grupos de arquivos com o mesmo nome (sem diferenciar maiúsculas); em cada grupo o mais antigo vem primeiro.
-    val dupes by produceState(emptyList<List<VaultItem>>(), all) {
-        value = withContext(Dispatchers.Default) {
+    val onHome = groupId == null && query.isBlank()
+    val dupExtra by produceState(lastDupExtra, all, onHome) {
+        if (onHome) {
+            value = withContext(Dispatchers.Default) {
+                val seen = HashSet<String>(all.size)
+                all.count { it.name.isNotBlank() && !seen.add(it.name.trim().lowercase()) }
+            }
+            lastDupExtra = value
+        }
+    }
+    val dupes by produceState<List<List<VaultItem>>?>(null, all, dupOpen) {
+        value = if (!dupOpen) null else withContext(Dispatchers.Default) {
             all.filter { it.name.isNotBlank() }
                 .groupBy { it.name.trim().lowercase() }
                 .values.filter { it.size > 1 }
@@ -5057,7 +5207,6 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
                 .sortedByDescending { it.size }
         }
     }
-    val dupExtra = dupes.sumOf { it.size - 1 }
     val focus = remember { FocusRequester() }
     val kb = LocalSoftwareKeyboardController.current
     BackHandler { if (groupId != null) groupId = null else if (query.isNotEmpty()) query = "" else if (searchOpen) searchOpen = false else if (albumsAll) albumsAll = false else onClose() }
@@ -5089,17 +5238,21 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
         value = withContext(Dispatchers.Default) { buildHub(all) }.also { lastHub = it }
     }
     val group = groupId?.let { data.byId[it] }
+    val places = rememberPlaces(data.places?.items.orEmpty())
+    var placesOpen by remember { mutableStateOf<String?>(null) }
     // "Álbuns": os criados pela pessoa (marcados no Telegram, voltam ao reinstalar). Envio/backup não cria álbum.
     // Itens antigos, sem marca, continuam aparecendo, menos os com nome de pasta padrão do Android.
-    val userAlbums = remember(data, prefs.createdAlbums) {
-        data.origins.filter { isUserAlbum(it.title, it.items, prefs.createdAlbums) }.sortedBy { it.title.lowercase() }
+    val userAlbums by produceState(lastUserAlbums, data, prefs.createdAlbums) {
+        val created = prefs.createdAlbums
+        value = withContext(Dispatchers.Default) {
+            data.origins.filter { isUserAlbum(it.title, it.items, created) }.sortedBy { it.title.lowercase() }
+        }
+        lastUserAlbums = value
     }
     val searching = query.isNotBlank() || groupId != null
     // O resultado é sempre amarrado à aba (groupId) e à busca atuais: o produceState mantém o valor antigo enquanto
     // recalcula, e era isso que mostrava por um instante as imagens da aba/lista anterior ao tocar em Vídeos, GIFs etc.
     val resKey = groupId to query.trim()
-    // Abrir uma aba sem texto de busca é instantâneo (só ordena a lista do grupo), sem esperar a thread de fundo.
-    val quick: List<VaultItem>? = if (query.isBlank() && group != null) remember(group) { group.items.sortedByDescending { it.date } } else null
     val computed by produceState<Pair<Pair<String?, String>, List<VaultItem>>?>(null, data, groupId, query) {
         val key = groupId to query.trim()
         val list = withContext(Dispatchers.Default) {
@@ -5114,7 +5267,7 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
         }
         value = key to list
     }
-    val resultsOrNull: List<VaultItem>? = quick ?: computed?.takeIf { it.first == resKey }?.second
+    val resultsOrNull: List<VaultItem>? = computed?.takeIf { it.first == resKey }?.second
 
     // Última lista boa, só reaproveitada na MESMA aba e enquanto se digita (evita piscar a cada letra).
     val lastResults = remember { arrayOfNulls<Pair<String?, List<VaultItem>>>(1) }
@@ -5129,14 +5282,16 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
         var nome by remember { mutableStateOf("") }
         GlassAlertDialog(
             onDismissRequest = { addingAlbum = false },
-            title = { Text(tr("Criar álbum", "Create album")) },
-            text = { OutlinedTextField(nome, { nome = it }, singleLine = true, label = { Text(tr("Nome do álbum", "Album name")) }) },
-            confirmButton = { TextButton(enabled = nome.isNotBlank(), onClick = { pickingFor = albumKey(nome); addingAlbum = false }) { Text(tr("Escolher fotos", "Pick photos")) } },
-            dismissButton = { TextButton(onClick = { addingAlbum = false }) { Text(tr("Cancelar", "Cancel")) } },
+            title = { Text(tr(R.string.create_album)) },
+            text = { OutlinedTextField(nome, { nome = it }, singleLine = true, label = { Text(tr(R.string.album_name)) }) },
+            confirmButton = { TextButton(enabled = nome.isNotBlank(), onClick = { pickingFor = albumKey(nome); addingAlbum = false }) { Text(tr(R.string.pick_photos)) } },
+            dismissButton = { TextButton(onClick = { addingAlbum = false }) { Text(tr(R.string.cancel)) } },
         )
     }
     pickingFor?.let { nome ->
-        val media = remember(all) { all.filter { it.showInGallery && it.folder.isEmpty() }.sortedByDescending { it.date } }
+        val media by produceState(emptyList<VaultItem>(), all) {
+            value = withContext(Dispatchers.Default) { all.filter { it.showInGallery && it.folder.isEmpty() }.sortedByDescending { it.date } }
+        }
         AlbumPicker(nome, media, vault, onClose = { pickingFor = null }) { chosen ->
             prefs.createdAlbums = prefs.createdAlbums + nome
             vault.setOrigin(chosen, nome)
@@ -5147,19 +5302,19 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
         var nome by remember(g.id) { mutableStateOf(g.title) }
         GlassAlertDialog(
             onDismissRequest = { albumRename = null },
-            title = { Text(tr("Renomear álbum", "Rename album"), fontSize = 18.sp) },
-            text = { OutlinedTextField(nome, { nome = it }, singleLine = true, label = { Text(tr("Novo nome", "New name")) }) },
+            title = { Text(tr(R.string.rename_album), fontSize = 18.sp) },
+            text = { OutlinedTextField(nome, { nome = it }, singleLine = true, label = { Text(tr(R.string.new_name)) }) },
             confirmButton = {
-                TextButton(enabled = nome.isNotBlank() && nome.trim() != g.title, onClick = { prefs.createdAlbums = prefs.createdAlbums - g.title + albumKey(nome); vault.setOrigin(g.items, nome); albumRename = null; selAlbums = emptySet() }) { Text(tr("Renomear", "Rename")) }
+                TextButton(enabled = nome.isNotBlank() && nome.trim() != g.title, onClick = { prefs.createdAlbums = prefs.createdAlbums - g.title + albumKey(nome); vault.setOrigin(g.items, nome); albumRename = null; selAlbums = emptySet() }) { Text(tr(R.string.rename)) }
             },
-            dismissButton = { TextButton(onClick = { albumRename = null }) { Text(tr("Cancelar", "Cancel")) } },
+            dismissButton = { TextButton(onClick = { albumRename = null }) { Text(tr(R.string.cancel)) } },
         )
     }
     albumMove?.let { g ->
         var novo by remember(g.id) { mutableStateOf("") }
         GlassAlertDialog(
             onDismissRequest = { albumMove = null },
-            title = { Text("Mover tudo de \"${g.title}\" para…", maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 18.sp) },
+            title = { Text(tr(R.string.move_everything_from_x_to, g.title), maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 18.sp) },
             text = {
                 Column {
                     LazyColumn(Modifier.heightIn(max = 240.dp)) {
@@ -5171,13 +5326,13 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(novo, { novo = it }, singleLine = true, label = { Text(tr("Ou um álbum novo", "Or a new album")) })
+                    OutlinedTextField(novo, { novo = it }, singleLine = true, label = { Text(tr(R.string.or_a_new_album)) })
                 }
             },
             confirmButton = {
-                TextButton(enabled = novo.isNotBlank() && novo.trim() != g.title, onClick = { prefs.createdAlbums = prefs.createdAlbums - userAlbums.filter { it.id in albumMoveIds }.map { it.title }.toSet() + albumKey(novo); vault.setOrigin(g.items, novo); albumMove = null; selAlbums = emptySet() }) { Text(tr("Mover para novo", "Move to new")) }
+                TextButton(enabled = novo.isNotBlank() && novo.trim() != g.title, onClick = { prefs.createdAlbums = prefs.createdAlbums - userAlbums.filter { it.id in albumMoveIds }.map { it.title }.toSet() + albumKey(novo); vault.setOrigin(g.items, novo); albumMove = null; selAlbums = emptySet() }) { Text(tr(R.string.move_to_new)) }
             },
-            dismissButton = { TextButton(onClick = { albumMove = null }) { Text(tr("Cancelar", "Cancel")) } },
+            dismissButton = { TextButton(onClick = { albumMove = null }) { Text(tr(R.string.cancel)) } },
         )
     }
 
@@ -5192,7 +5347,7 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
                             else onClose()
                         },
                     contentAlignment = Alignment.Center,
-                ) { Icon(Ic.Back, tr("Voltar", "Back"), tint = cs.onSurface) }
+                ) { Icon(Ic.Back, tr(R.string.back), tint = cs.onSurface) }
                 Spacer(Modifier.width(14.dp))
                 BasicTextField(
                     value = query,
@@ -5205,12 +5360,12 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
                     modifier = Modifier.weight(1f).focusRequester(focus),
                     decorationBox = { inner ->
                         Box(contentAlignment = Alignment.CenterStart) {
-                            if (query.isEmpty()) Text(tr("Buscar em fotos e arquivos", "Search photos and files"), color = cs.onSurfaceVariant, fontSize = 18.sp)
+                            if (query.isEmpty()) Text(tr(R.string.search_photos_and_files), color = cs.onSurfaceVariant, fontSize = 18.sp)
                             inner()
                         }
                     },
                 )
-                if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Ic.Close, "Limpar", tint = cs.onSurfaceVariant) }
+                if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Ic.Close, tr(R.string.clear), tint = cs.onSurfaceVariant) }
             }
             PullToRefreshBox(
                 isRefreshing = refreshingS, onRefresh = { pulledS = true; onRefresh() }, state = pullS, modifier = Modifier.fillMaxSize(),
@@ -5219,19 +5374,19 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
             if (!searching) {
                 LazyColumn(Modifier.fillMaxSize().nestedScroll(chromeConn).vaultHazeSource(hz), contentPadding = PaddingValues(bottom = 130.dp)) {
                     if (!albumsAll) {
-                        item { HubTitle(tr("Gerenciar", "Manage")) }
+                        item { HubTitle(tr(R.string.manage)) }
                         item {
                             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = 16.dp, end = 16.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ManageCard(Ic.Lock, tr("Cofre", "Vault"), tr("Protegido", "Protected"), 0, Modifier.weight(1f)) {
+                                ManageCard(Ic.Lock, tr(R.string.vault), tr(R.string.protected_label), 0, Modifier.weight(1f)) {
                                     val act = ctx.findActivity()
-                                    if (act == null || !canAuthenticate(ctx)) android.widget.Toast.makeText(ctx, "Defina um bloqueio de tela no aparelho para usar o Cofre", android.widget.Toast.LENGTH_LONG).show()
-                                    else authenticate(act, tr("Abrir Cofre", "Open Vault")) { ok -> if (ok) cofreOpen = true }
+                                    if (act == null || !canAuthenticate(ctx)) android.widget.Toast.makeText(ctx, tr(R.string.set_a_screen_lock_on_the), android.widget.Toast.LENGTH_LONG).show()
+                                    else authenticate(act, tr(R.string.open_vault)) { ok -> if (ok) cofreOpen = true }
                                 }
-                                ManageCard(Ic.Star, tr("Favoritos", "Favorites"), tr("Da Galeria", "From Gallery"), all.count { it.fav }, Modifier.weight(1f)) { groupId = "sc:fav" }
+                                ManageCard(Ic.Star, tr(R.string.favorites), tr(R.string.from_gallery), all.count { it.fav }, Modifier.weight(1f)) { groupId = "sc:fav" }
                             }
                             Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ManageCard(Ic.Delete, tr("Lixeira", "Trash"), tr("Itens excluídos", "Deleted items"), trashed.size, Modifier.weight(1f)) { trashOpen = true }
-                                ManageCard(Ic.File, tr("Duplicados", "Duplicates"), tr("Liberar espaço", "Free up space"), dupExtra, Modifier.weight(1f)) { dupOpen = true }
+                                ManageCard(Ic.Delete, tr(R.string.trash), tr(R.string.deleted_items), trashed.size, Modifier.weight(1f)) { trashOpen = true }
+                                ManageCard(Ic.File, tr(R.string.duplicates), tr(R.string.free_up_space), dupExtra, Modifier.weight(1f)) { dupOpen = true }
                             }
                         }
                     }
@@ -5240,30 +5395,30 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
                     item {
                         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 26.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(tr("Pastas deste dispositivo", "Folders on this device"), fontSize = 22.sp)
-                                Text(tr("Pastas do aparelho · sem backup", "Device folders · not backed up"), fontSize = 14.sp, color = cs.onSurfaceVariant)
+                                Text(tr(R.string.folders_on_this_device), fontSize = 22.sp)
+                                Text(tr(R.string.device_folders_not_backed_up), fontSize = 14.sp, color = cs.onSurfaceVariant)
                             }
-                            if (albumsAll) Text(tr("Voltar", "Back"), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = cs.onSurfaceVariant, modifier = Modifier.clip(Pill).clickable { albumsAll = false }.padding(8.dp))
-                            else if ((localList?.size ?: 0) > 4) Text(tr("Ver todos", "See all"), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = cs.onSurfaceVariant, modifier = Modifier.clip(Pill).clickable { albumsAll = true }.padding(8.dp))
+                            if (albumsAll) Text(tr(R.string.back), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = cs.onSurfaceVariant, modifier = Modifier.clip(Pill).clickable { albumsAll = false }.padding(8.dp))
+                            else if ((localList?.size ?: 0) > 4) Text(tr(R.string.see_all_2), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = cs.onSurfaceVariant, modifier = Modifier.clip(Pill).clickable { albumsAll = true }.padding(8.dp))
                         }
                     }
                     when {
                         !la.permOk -> item {
                             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).clip(RoundedCornerShape(20.dp)).background(cs.surfaceContainer).padding(16.dp)) {
-                                Text(tr("Para listar as pastas do aparelho e ver o que ainda não tem backup, o Heaven Cloud precisa ler sua galeria.", "To list the device folders and see what isn't backed up yet, Heaven Cloud needs to read your gallery."), fontSize = 14.sp, color = cs.onSurfaceVariant)
+                                Text(tr(R.string.to_list_the_device_folders_and), fontSize = 14.sp, color = cs.onSurfaceVariant)
                                 Spacer(Modifier.height(12.dp))
-                                Button(modifier = Modifier.fillMaxWidth().height(44.dp), onClick = la.requestPerm) { Text(tr("Permitir acesso", "Allow access")) }
+                                Button(modifier = Modifier.fillMaxWidth().height(44.dp), onClick = la.requestPerm) { Text(tr(R.string.allow_access)) }
                             }
                         }
                         localList == null -> item {
                             Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                                 Spacer(Modifier.width(12.dp))
-                                Text(tr("Lendo as pastas do aparelho…", "Reading device folders…"), color = cs.onSurfaceVariant)
+                                Text(tr(R.string.reading_device_folders), color = cs.onSurfaceVariant)
                             }
                         }
                         localList.isEmpty() -> item {
-                            Text(tr("Todas as pastas do aparelho já têm backup.", "All device folders are backed up."), color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+                            Text(tr(R.string.all_device_folders_are_backed_up), color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
                         }
                         albumsAll -> items(localList.chunked(3), key = { "lf:" + it.first().key }) { trio ->
                             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -5287,7 +5442,7 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
                     if (!albumsAll) {
                         item {
                             Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 26.dp, bottom = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(tr("Álbuns", "Albums"), fontSize = 22.sp, modifier = Modifier.weight(1f))
+                                Text(tr(R.string.albums), fontSize = 22.sp, modifier = Modifier.weight(1f))
                             }
                         }
                     }
@@ -5305,13 +5460,25 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
                             }
                         }
                     }
+                    // ---------- Lugares: só fotos com localização ----------
                     if (!albumsAll) {
-                        item { HubTitle(tr("Tipos de mídia", "Media types")) }
+                        item {
+                            if (places.isEmpty() && data.places?.items.isNullOrEmpty()) {
+                                HubTitle(tr(R.string.places))
+                                Text(
+                                    tr(R.string.no_photos_or_videos_with_location), color = cs.onSurfaceVariant, fontSize = 14.sp,
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                                )
+                            } else PlacesSection(places, vault) { placesOpen = it }
+                        }
+                    }
+                    if (!albumsAll) {
+                        item { HubTitle(tr(R.string.media_types)) }
                         item {
                             LazyRow(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 items(data.shortcuts.filter { it.items.isNotEmpty() && it.id != "sc:fav" }, key = { it.id }) { g ->
                                     KindChip(
-                                        when (g.id) { "sc:video" -> Ic.Play; "sc:pdf", "sc:doc" -> Ic.File; "sc:fav" -> Ic.Star; else -> Ic.Image },
+                                        when (g.id) { "sc:video" -> Ic.Play; "sc:pdf", "sc:doc" -> Ic.File; "sc:fav" -> Ic.Star; "sc:music" -> Ic.Music; else -> Ic.Image },
                                         g.title, g.items.size,
                                     ) { groupId = g.id }
                                 }
@@ -5328,29 +5495,27 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
                         ) {
                             Text(group.title, fontSize = 15.sp, color = cs.onSurface)
                             Spacer(Modifier.width(4.dp))
-                            Icon(Ic.Close, tr("Remover filtro", "Remove filter"), tint = cs.onSurface, modifier = Modifier.size(18.dp))
+                            Icon(Ic.Close, tr(R.string.remove_filter), tint = cs.onSurface, modifier = Modifier.size(18.dp))
                         }
                         Spacer(Modifier.width(12.dp))
                     }
-                    Text(if (results.size == 1) "1 item" else "${results.size} itens", color = cs.onSurfaceVariant, fontSize = 14.sp)
+                    Text(if (results.isEmpty() && resultsOrNull == null) "" else if (results.size == 1) tr(R.string.s_1_item) else tr(R.string.x_items, results.size), color = cs.onSurfaceVariant, fontSize = 14.sp)
                 }
                 if (results.isEmpty() && resultsOrNull != null) {
-                    Text(tr("Nada encontrado.", "Nothing found."), color = cs.onSurfaceVariant, modifier = Modifier.padding(32.dp))
+                    Text(tr(R.string.nothing_found), color = cs.onSurfaceVariant, modifier = Modifier.padding(32.dp))
                 } else {
-                    val mediaRes = remember(results) { results.filter { it.isMedia } }
-                    val fileRes = remember(results) { results.filter { !it.isMedia } }
-                    val datedBase = remember(mediaRes) {
-                        val out = ArrayList<GRow>(mediaRes.size + 32)
-                        var last = Int.MIN_VALUE
-                        for (m in mediaRes) {
-                            val d = dayKey(m.date)
-                            if (d != last) { out.add(GHeader(fmtDay(m.date), d, out.size)); last = d }
-                            out.add(GCell(m))
-                        }
-                        out
+                    // Separação, datas e Mosaico montados em segundo plano. Tudo sai junto, para a grade e o
+                    // visualizador nunca usarem listas de momentos diferentes.
+                    val mosaic = prefs.galleryMosaic
+                    val built by produceState<ResultRows?>(null, results, mosaic, rcols, groupId) {
+                        val list = results; val group = groupId; val cols = rcols
+                        value = withContext(Dispatchers.Default) { buildResultRows(group, list, mosaic, cols) }
                     }
-                    val dated = remember(datedBase, prefs.galleryMosaic, rcols, groupId) { if (prefs.galleryMosaic && groupId != "sc:doc") toMosaic(datedBase, rcols) else datedBase }
-                    val posOf = remember(mediaRes) { mediaRes.withIndex().associate { it.value.msgId to it.index } }
+                    val view = built?.takeIf { it.group == groupId }
+                    val mediaRes = view?.media ?: emptyList()
+                    val fileRes = view?.files ?: emptyList()
+                    val dated = view?.rows ?: emptyList()
+                    val posOf = view?.positions ?: emptyMap()
                     val resGrid = rememberLazyGridState()
                     Box(Modifier.fillMaxSize()) {
                     LazyVerticalGrid(
@@ -5365,14 +5530,14 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
                         ) { r ->
                             when (r) {
                                 is GHeader -> {
-                                    val dayIds = mediaRes.filter { dayKey(it.date) == r.day }.map { it.msgId }
+                                    val dayIds = view?.idsByDay?.get(r.day).orEmpty()
                                     val daySel = dayIds.isNotEmpty() && rsel.containsAll(dayIds)
                                     DayHeader(
                                         r.label, rSelecting, daySel,
                                         onToggle = { rsel = if (daySel) rsel - dayIds.toSet() else rsel + dayIds },
                                         onMonth = {
                                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            rsel = rsel + mediaRes.filter { monthOfDay(dayKey(it.date)) == monthOfDay(r.day) }.map { it.msgId }
+                                            rsel = rsel + view?.idsByMonth?.get(monthOfDay(r.day)).orEmpty()
                                         },
                                     )
                                 }
@@ -5395,11 +5560,11 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
                             }
                         }
                         if (fileRes.isNotEmpty()) {
-                            item(span = { GridItemSpan(maxLineSpan) }, key = "files-title") { HubTitle(tr("Arquivos", "Files")) }
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "files-title") { HubTitle(tr(R.string.files)) }
                             items(fileRes, key = { "f${it.msgId}" }, span = { GridItemSpan(maxLineSpan) }) { f ->
                                 FileRow(Ic.File, cs.onSurfaceVariant, f.name, (if (f.folder.isNotEmpty()) f.folder + "  ·  " else "") + fmtDateTime(f.date), fmtSize(f.size),
                                     onLong = { rsel = if (f.msgId in rsel) rsel - f.msgId else rsel + f.msgId },
-                                    selected = f.msgId in rsel, selecting = rSelecting,
+                                    selected = f.msgId in rsel, selecting = rSelecting, vault = vault, file = f,
                                 ) { if (rSelecting) rsel = if (f.msgId in rsel) rsel - f.msgId else rsel + f.msgId else fileSheet = f }
                             }
                         }
@@ -5407,7 +5572,7 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
                     // Alça lateral de rolagem rápida, igual à da Galeria; o balão mostra o dia e a posição.
                     GridScrollbar(resGrid, 8.dp, 150.dp, vault) { idx ->
                         val m = (dated.getOrNull(idx) as? GCell)?.item ?: (dated.getOrNull(idx + 1) as? GCell)?.item
-                        m?.let { ScrubInfo(fmtDay(it.date), "${(posOf[it.msgId] ?: 0) + 1} de ${mediaRes.size}", it) }
+                        m?.let { ScrubInfo(fmtDay(it.date), tr(R.string.position_of, (posOf[it.msgId] ?: 0) + 1, mediaRes.size), it) }
                     }
                     }
                 }
@@ -5444,13 +5609,13 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
                 onMove = {
                     if (chosenAlbums.isNotEmpty()) {
                         albumMoveIds = chosenAlbums.map { it.id }.toSet()
-                        albumMove = if (chosenAlbums.size == 1) chosenAlbums.first() else HubGroup("multi", "${chosenAlbums.size} álbuns", chosenAlbums.flatMap { it.items })
+                        albumMove = if (chosenAlbums.size == 1) chosenAlbums.first() else HubGroup("multi", tr(R.string.x_albums, chosenAlbums.size), chosenAlbums.flatMap { it.items })
                     }
                 },
                 onDelete = null,
-                onVault = { vault.setSecret(chosenAlbums.flatMap { it.items }, emptyList(), true); selAlbums = emptySet(); Toast.makeText(ctx, tr("Movendo para o Cofre…", "Moving to Vault…"), Toast.LENGTH_SHORT).show() },
-                onRename = { if (chosenAlbums.size == 1) albumRename = chosenAlbums.first() else Toast.makeText(ctx, "Selecione apenas 1 álbum para renomear", Toast.LENGTH_SHORT).show() },
-                unit = "álbum", units = "álbuns",
+                onVault = { vault.setSecret(chosenAlbums.flatMap { it.items }, emptyList(), true); selAlbums = emptySet(); Toast.makeText(ctx, tr(R.string.moving_to_vault), Toast.LENGTH_SHORT).show() },
+                onRename = { if (chosenAlbums.size == 1) albumRename = chosenAlbums.first() else Toast.makeText(ctx, tr(R.string.select_only_1_album_to_rename), Toast.LENGTH_SHORT).show() },
+                unit = tr(R.string.album_2), units = tr(R.string.albums_2),
                 modifier = Modifier.statusBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
             )
         }
@@ -5466,7 +5631,7 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
                 totalSize = rTotal,
                 onSimilar = { val l = resultsOrNull ?: emptyList(); val ks = rItems.map { similarKey(it) }.toSet(); rsel = l.filter { similarKey(it) in ks }.map { it.msgId }.toSet() },
                 onNone = { rsel = emptySet() },
-                onVault = { vault.setSecret(rItems, emptyList(), true); rsel = emptySet(); Toast.makeText(ctx, tr("Movendo para o Cofre…", "Moving to Vault…"), Toast.LENGTH_SHORT).show() },
+                onVault = { vault.setSecret(rItems, emptyList(), true); rsel = emptySet(); Toast.makeText(ctx, tr(R.string.moving_to_vault), Toast.LENGTH_SHORT).show() },
                 onMove = { rMoving = true },
                 onDelete = { rDeleting = true },
                 onTag = if (data.origins.any { it.id == groupId }) ({ rTagging = true }) else null,
@@ -5477,7 +5642,7 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
     }
     if (rTagging) TagSheet(rItems, vault) { rTagging = false; rsel = emptySet() }
     if (rMoving) {
-        MoveDialog("Mover ${rItems.size} item(ns) para", allFolderPaths(all), onDismiss = { rMoving = false }) { dest ->
+        MoveDialog(tr(R.string.move_x_item_s_to, rItems.size), allFolderPaths(all), onDismiss = { rMoving = false }) { dest ->
             rMoving = false
             val l = rItems
             rsel = emptySet()
@@ -5486,16 +5651,17 @@ private fun SearchHub(vault: Vault, hz: HazeState, chrome: ChromeState, prefs: P
     }
     if (rDeleting) {
         ConfirmDeleteDialog(
-            if (rItems.size == 1) "1 item" else "${rItems.size} itens",
+            if (rItems.size == 1) tr(R.string.s_1_item) else tr(R.string.x_items, rItems.size),
             onConfirm = { rDeleting = false; val l = rItems; rsel = emptySet(); deleteMany(scope, ctx, vault, l) },
             onDismiss = { rDeleting = false },
         )
     }
     viewer?.let { (l, i) -> CompositionLocalProvider(LocalCanTag provides data.origins.any { it.id == groupId }) { MediaViewer(l, i, vault) { viewer = null } } }
     fileSheet?.let { ItemSheet(it, vault) { fileSheet = null } }
+    placesOpen?.let { PlacesScreen(places, vault, it) { placesOpen = null } }
     la.opened?.let { LocalAlbumScreen(it, la, prefs) }
     if (trashOpen) TrashScreen(vault, hz, prefs) { trashOpen = false }
-    if (dupOpen) DuplicatesScreen(vault, dupes) { dupOpen = false }
+    if (dupOpen) dupes?.let { found -> DuplicatesScreen(vault, found) { dupOpen = false } }
     if (cofreOpen) CofreScreen(vault, prefs, hz) { cofreOpen = false }
 }
 
@@ -5513,22 +5679,22 @@ private fun DuplicatesScreen(vault: Vault, dupes: List<List<VaultItem>>, onClose
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
     Column(Modifier.fillMaxSize().background(cs.background).statusBarsPadding().navigationBarsPadding()) {
         Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose) { Icon(Ic.Back, tr("Voltar", "Back"), tint = cs.onSurface) }
+            IconButton(onClick = onClose) { Icon(Ic.Back, tr(R.string.back), tint = cs.onSurface) }
             Column(Modifier.weight(1f)) {
-                Text(tr("Arquivos duplicados", "Duplicate files"), fontSize = 20.sp)
-                if (dupes.isNotEmpty()) Text("${dupes.size} ${if (dupes.size == 1) "nome" else "nomes"} · ${dupes.sumOf { it.size - 1 }} cópias", fontSize = 12.sp, color = cs.onSurfaceVariant)
+                Text(tr(R.string.duplicate_files), fontSize = 20.sp)
+                if (dupes.isNotEmpty()) Text(tr(R.string.x_x_x_copies, dupes.size, if (dupes.size == 1) tr(R.string.name_2) else tr(R.string.names), dupes.sumOf { it.size - 1 }), fontSize = 12.sp, color = cs.onSurfaceVariant)
             }
         }
         if (dupes.isEmpty()) {
-            Text(tr("Nenhum arquivo com o mesmo nome foi encontrado.", "No files with the same name were found."), color = cs.onSurfaceVariant, modifier = Modifier.padding(24.dp))
+            Text(tr(R.string.no_files_with_the_same_name), color = cs.onSurfaceVariant, modifier = Modifier.padding(24.dp))
         } else {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick = { sel = dupes.flatMap { g -> g.drop(1).map { it.msgId } }.toSet() }) { Text(tr("Todas as cópias", "All copies"), maxLines = 1) }
-                FilledTonalButton(onClick = { sel = dupes.map { it.last().msgId }.toSet() }) { Text(tr("Só a mais recente", "Only the newest"), maxLines = 1) }
-                TextButton(onClick = { sel = emptySet() }, enabled = sel.isNotEmpty()) { Text(tr("Limpar", "Clear"), maxLines = 1) }
+                FilledTonalButton(onClick = { sel = dupes.flatMap { g -> g.drop(1).map { it.msgId } }.toSet() }) { Text(tr(R.string.all_copies), maxLines = 1) }
+                FilledTonalButton(onClick = { sel = dupes.map { it.last().msgId }.toSet() }) { Text(tr(R.string.only_the_newest), maxLines = 1) }
+                TextButton(onClick = { sel = emptySet() }, enabled = sel.isNotEmpty()) { Text(tr(R.string.clear), maxLines = 1) }
             }
             Text(
-                "O mais antigo de cada nome é o original. Toque numa miniatura para marcar ou desmarcar.",
+                tr(R.string.the_oldest_of_each_name_is),
                 fontSize = 12.sp, color = cs.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
             )
             LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 16.dp)) {
@@ -5541,7 +5707,7 @@ private fun DuplicatesScreen(vault: Vault, dupes: List<List<VaultItem>>, onClose
                                 Column(Modifier.width(104.dp).clip(RoundedCornerShape(12.dp)).clickable { sel = if (on) sel - x.msgId else sel + x.msgId }) {
                                     Box(Modifier.size(104.dp).clip(RoundedCornerShape(12.dp)).background(cs.surfaceContainer)) {
                                         if (x.isMedia) Thumb(x, vault, Modifier.fillMaxSize())
-                                        else Icon(Ic.File, null, tint = cs.onSurfaceVariant, modifier = Modifier.align(Alignment.Center).size(40.dp))
+                                        else FileArt(x, vault, Modifier.align(Alignment.Center).size(64.dp))
                                         if (on) Box(Modifier.fillMaxSize().background(cs.error.copy(alpha = 0.28f)))
                                         Box(
                                             Modifier.padding(6.dp).size(22.dp).clip(CircleShape).align(Alignment.TopEnd)
@@ -5549,7 +5715,7 @@ private fun DuplicatesScreen(vault: Vault, dupes: List<List<VaultItem>>, onClose
                                             contentAlignment = Alignment.Center,
                                         ) { if (on) Icon(Ic.Check, null, tint = Color.White, modifier = Modifier.size(14.dp)) }
                                     }
-                                    Text(if (idx == 0) "Original" else "Cópia $idx", fontSize = 12.sp, color = if (idx == 0) cs.primary else cs.onSurface, modifier = Modifier.padding(top = 4.dp))
+                                    Text(if (idx == 0) tr(R.string.original) else tr(R.string.copy_x, idx), fontSize = 12.sp, color = if (idx == 0) cs.primary else cs.onSurface, modifier = Modifier.padding(top = 4.dp))
                                     Text(fmtDateTime(x.date), fontSize = 11.sp, color = cs.onSurfaceVariant, maxLines = 1)
                                     Text(fmtSize(x.size), fontSize = 11.sp, color = cs.onSurfaceVariant, maxLines = 1)
                                 }
@@ -5569,13 +5735,13 @@ private fun DuplicatesScreen(vault: Vault, dupes: List<List<VaultItem>>, onClose
                         try {
                             vault.moveToTrash(victims)
                             sel = emptySet()
-                            Toast.makeText(ctx, "${victims.size} ${if (victims.size == 1) "cópia movida" else "cópias movidas"} para a Lixeira", Toast.LENGTH_LONG).show()
+                            Toast.makeText(ctx, tr(R.string.x_x_to_the_trash, victims.size, if (victims.size == 1) tr(R.string.copy_moved) else tr(R.string.copies_moved)), Toast.LENGTH_LONG).show()
                         } catch (e: Throwable) {
-                            Toast.makeText(ctx, e.message ?: tr("Erro ao excluir", "Error deleting"), Toast.LENGTH_LONG).show()
+                            Toast.makeText(ctx, e.message ?: tr(R.string.error_deleting), Toast.LENGTH_LONG).show()
                         } finally { busy = false }
                     }
                 },
-            ) { Text(if (chosen.isEmpty()) tr("Marque o que excluir", "Select what to delete") else "Mover ${chosen.size} para a Lixeira") }
+            ) { Text(if (chosen.isEmpty()) tr(R.string.select_what_to_delete) else tr(R.string.move_x_to_the_trash_2, chosen.size)) }
         }
     }
     }
@@ -5604,16 +5770,16 @@ private fun TrashScreen(vault: Vault, hz: HazeState, prefs: Prefs, onClose: () -
     Box(Modifier.fillMaxSize().background(cs.background)) {
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose) { Icon(Ic.Back, tr("Voltar", "Back"), tint = cs.onSurface) }
-            Text(tr("Lixeira", "Trash"), fontSize = 22.sp, modifier = Modifier.weight(1f))
+            IconButton(onClick = onClose) { Icon(Ic.Back, tr(R.string.back), tint = cs.onSurface) }
+            Text(tr(R.string.trash), fontSize = 22.sp, modifier = Modifier.weight(1f))
             ViewMenu(view)
             if (list.isNotEmpty()) {
-                TextButton(onClick = { vault.restoreFromTrash(list); Toast.makeText(ctx, tr("Tudo restaurado", "Everything restored"), Toast.LENGTH_SHORT).show() }) { Text(tr("Restaurar tudo", "Restore all")) }
-                TextButton(onClick = { emptying = true }) { Text(tr("Esvaziar", "Empty"), color = cs.error) }
+                TextButton(onClick = { vault.restoreFromTrash(list); Toast.makeText(ctx, tr(R.string.everything_restored), Toast.LENGTH_SHORT).show() }) { Text(tr(R.string.restore_all)) }
+                TextButton(onClick = { emptying = true }) { Text(tr(R.string.empty), color = cs.error) }
             }
         }
         if (list.isEmpty()) {
-            Text(tr("A Lixeira está vazia.", "The Trash is empty."), color = cs.onSurfaceVariant, modifier = Modifier.padding(32.dp))
+            Text(tr(R.string.the_trash_is_empty), color = cs.onSurfaceVariant, modifier = Modifier.padding(32.dp))
         } else {
             LazyVerticalGrid(
                 GridCells.Fixed(if (view.grid) view.cols else 1), Modifier.fillMaxSize().pinchFiles({ view.grid }, { view.level }) { view.level = it },
@@ -5649,11 +5815,11 @@ private fun TrashScreen(vault: Vault, hz: HazeState, prefs: Prefs, onClose: () -
     }
     }
     if (delSel) {
-        ConfirmDeleteDialog("${tItems.size} itens da Lixeira", permanent = true, onConfirm = {
+        ConfirmDeleteDialog(tr(R.string.x_items_from_the_trash, tItems.size), permanent = true, onConfirm = {
             delSel = false
             val l = tItems
             tsel = emptySet()
-            scope.launch { try { vault.deleteForever(l) } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr("Erro ao excluir", "Error deleting"), Toast.LENGTH_LONG).show() } }
+            scope.launch { try { vault.deleteForever(l) } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr(R.string.error_deleting), Toast.LENGTH_LONG).show() } }
         }, onDismiss = { delSel = false })
     }
     viewing?.let { id ->
@@ -5666,22 +5832,22 @@ private fun TrashScreen(vault: Vault, hz: HazeState, prefs: Prefs, onClose: () -
         GlassAlertDialog(
             onDismissRequest = { pick = null },
             title = { Text(x.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-            text = { Text(tr("Restaurar volta o arquivo para o lugar de antes.", "Restore puts the file back where it was.")) },
-            confirmButton = { TextButton(onClick = { pick = null; vault.restoreFromTrash(listOf(x)) }) { Text(tr("Restaurar", "Restore")) } },
-            dismissButton = { TextButton(onClick = { pick = null; delOne = x }) { Text(tr("Excluir de vez", "Delete permanently"), color = cs.error) } },
+            text = { Text(tr(R.string.restore_puts_the_file_back_where)) },
+            confirmButton = { TextButton(onClick = { pick = null; vault.restoreFromTrash(listOf(x)) }) { Text(tr(R.string.restore)) } },
+            dismissButton = { TextButton(onClick = { pick = null; delOne = x }) { Text(tr(R.string.delete_permanently), color = cs.error) } },
         )
     }
     delOne?.let { x ->
         ConfirmDeleteDialog("\"${x.name}\"", permanent = true, onConfirm = {
             delOne = null
-            scope.launch { try { vault.deleteForever(listOf(x)) } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr("Erro ao excluir", "Error deleting"), Toast.LENGTH_LONG).show() } }
+            scope.launch { try { vault.deleteForever(listOf(x)) } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr(R.string.error_deleting), Toast.LENGTH_LONG).show() } }
         }, onDismiss = { delOne = null })
     }
     if (emptying) {
-        ConfirmDeleteDialog("${list.size} itens da Lixeira", permanent = true, onConfirm = {
+        ConfirmDeleteDialog(tr(R.string.x_items_from_the_trash, list.size), permanent = true, onConfirm = {
             emptying = false
             val l = list
-            scope.launch { try { vault.deleteForever(l) } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr("Erro ao excluir", "Error deleting"), Toast.LENGTH_LONG).show() } }
+            scope.launch { try { vault.deleteForever(l) } catch (e: Throwable) { Toast.makeText(ctx, e.message ?: tr(R.string.error_deleting), Toast.LENGTH_LONG).show() } }
         }, onDismiss = { emptying = false })
     }
 }
@@ -5767,7 +5933,7 @@ private fun AddAlbumCard(modifier: Modifier, onClick: () -> Unit) {
             )
         },
         contentAlignment = Alignment.Center,
-    ) { Icon(Ic.Add, tr("Criar álbum", "Create album"), tint = cs.onSurfaceVariant, modifier = Modifier.size(24.dp)) }
+    ) { Icon(Ic.Add, tr(R.string.create_album), tint = cs.onSurfaceVariant, modifier = Modifier.size(24.dp)) }
 }
 
 /** Escolha das fotos/vídeos do álbum novo (um álbum só existe no Telegram se tiver itens). */
@@ -5778,9 +5944,9 @@ private fun AlbumPicker(name: String, media: List<VaultItem>, vault: Vault, onCl
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Column(Modifier.fillMaxSize().background(cs.background).statusBarsPadding().navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose) { Icon(Ic.Close, tr("Cancelar", "Cancel"), tint = cs.onSurface) }
+                IconButton(onClick = onClose) { Icon(Ic.Close, tr(R.string.cancel), tint = cs.onSurface) }
                 Text(name, fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                TextButton(enabled = sel.isNotEmpty(), onClick = { onDone(media.filter { it.msgId in sel }) }) { Text(tr("Criar (${sel.size})", "Create (${sel.size})")) }
+                TextButton(enabled = sel.isNotEmpty(), onClick = { onDone(media.filter { it.msgId in sel }) }) { Text(tr(R.string.create_x, sel.size)) }
             }
             LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 items(media, key = { it.msgId }) { m ->
@@ -5876,8 +6042,8 @@ private fun LocalAlbumScreen(al: LocalAlbum, la: LocalAlbumsUi, prefs: Prefs) {
                                 .padding(horizontal = 20.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("Backup", fontSize = 18.sp, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
-                            Switch(checked = al.key in prefs.autoBackup, onCheckedChange = null)
+                            Text(tr(R.string.backup), fontSize = 18.sp, color = cs.onSurfaceVariant, modifier = Modifier.weight(1f))
+                            SettingsSwitch(checked = al.key in prefs.autoBackup, onCheckedChange = null)
                         }
                         HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = cs.outlineVariant)
                     }
@@ -5925,7 +6091,7 @@ private fun LocalAlbumScreen(al: LocalAlbum, la: LocalAlbumsUi, prefs: Prefs) {
             }
             // Alça lateral de rolagem rápida, igual à da Galeria.
             GridScrollbar(albumGrid, 72.dp, 150.dp) { idx ->
-                scrubAt.getOrNull(idx)?.let { (m, n) -> ScrubInfo(fmtDay(m.added.toInt()), "$n de ${al.items.size}", null) }
+                scrubAt.getOrNull(idx)?.let { (m, n) -> ScrubInfo(fmtDay(m.added.toInt()), tr(R.string.position_of, n, al.items.size), null) }
             }
             // Cabeçalho por cima da grade (zIndex alto): ao selecionar vira a superfície de vidro da barra de seleção,
             // e uma faixa em degradê suaviza a entrada da grade por baixo.
@@ -5938,26 +6104,26 @@ private fun LocalAlbumScreen(al: LocalAlbum, la: LocalAlbumsUi, prefs: Prefs) {
                 hz, sel.size.coerceAtLeast(1), onClose = { sel = emptySet(); selMode = false },
                 onAll = { sel = al.items.map { it.uri.toString() }.toSet() },
                 actions = listOfNotNull(
-                    SelAction(Ic.Share, tr("Compartilhar", "Share")) {
+                    SelAction(Ic.Share, tr(R.string.share)) {
                         val u = ArrayList(picked().map { it.uri })
                         if (u.isNotEmpty()) runCatching { sendUris(ctx, u, "*/*") }
                     },
-                    SelAction(Ic.DeleteO, tr("Lixeira", "Trash"), danger = true) {
+                    SelAction(Ic.DeleteO, tr(R.string.trash), danger = true) {
                         val u = picked().map { it.uri }
                         if (u.isEmpty()) Unit
-                        else if (android.os.Build.VERSION.SDK_INT < 30) Toast.makeText(ctx, "Disponível a partir do Android 11", Toast.LENGTH_SHORT).show()
+                        else if (android.os.Build.VERSION.SDK_INT < 30) Toast.makeText(ctx, tr(R.string.available_on_android_11_and_newer), Toast.LENGTH_SHORT).show()
                         else runCatching {
                             val sender = android.provider.MediaStore.createTrashRequest(ctx.contentResolver, u, true).intentSender
                             trashLauncher.launch(androidx.activity.result.IntentSenderRequest.Builder(sender).build())
-                        }.onFailure { Toast.makeText(ctx, it.message ?: "Não foi possível excluir", Toast.LENGTH_LONG).show() }
+                        }.onFailure { Toast.makeText(ctx, it.message ?: tr(R.string.couldn_t_delete), Toast.LENGTH_LONG).show() }
                     },
-                    if (al.backed.isNotEmpty()) SelAction(Ic.Cloud, tr("Liberar", "Free up")) { la.askFree(al) } else null,
-                    SelAction(Ic.EditO, tr("Renomear", "Rename")) { la.askRename(al) },
-                    SelAction(Ic.DeleteO, tr("Excluir pasta", "Delete folder"), danger = true) { la.askDelete(al) },
+                    if (al.backed.isNotEmpty()) SelAction(Ic.Cloud, tr(R.string.free_up)) { la.askFree(al) } else null,
+                    SelAction(Ic.EditO, tr(R.string.rename)) { la.askRename(al) },
+                    SelAction(Ic.DeleteO, tr(R.string.delete_folder), danger = true) { la.askDelete(al) },
                 ),
                 onUpload = {
                     if (chosenPending.isNotEmpty()) { la.uploadMedia(al, chosenPending); sel = emptySet(); selMode = false }
-                    else Toast.makeText(ctx, tr("Escolha ao menos um arquivo sem backup.", "Pick at least one file without backup."), Toast.LENGTH_SHORT).show()
+                    else Toast.makeText(ctx, tr(R.string.pick_at_least_one_file_without), Toast.LENGTH_SHORT).show()
                 },
             )
             Column(Modifier.align(Alignment.TopCenter).zIndex(10f)) {
@@ -5965,12 +6131,12 @@ private fun LocalAlbumScreen(al: LocalAlbum, la: LocalAlbumsUi, prefs: Prefs) {
                     Modifier.fillMaxWidth().height(64.dp).background(cs.background).pointerInput(Unit) { detectTapGestures { } }.padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    IconButton(onClick = { leave() }) { Icon(Ic.Back, tr("Voltar", "Back"), tint = cs.onSurface) }
+                    IconButton(onClick = { leave() }) { Icon(Ic.Back, tr(R.string.back), tint = cs.onSurface) }
                     Column(Modifier.weight(1f)) {
                         Text(al.name, fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            if (al.done) tr("Backup feito · ${fmtCount(al.total)} itens", "Backed up · ${fmtCount(al.total)} items")
-                            else tr("${fmtCount(al.pending.size)} sem backup · ${fmtCount(al.total)} itens", "${fmtCount(al.pending.size)} not backed up · ${fmtCount(al.total)} items"),
+                            if (al.done) tr(R.string.backed_up_x_items, fmtCount(al.total))
+                            else tr(R.string.x_not_backed_up_x_items, fmtCount(al.pending.size), fmtCount(al.total)),
                             fontSize = 12.sp, color = cs.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
@@ -6000,11 +6166,10 @@ private fun LocalMediaTile(m: LocalMedia, backed: Boolean, selected: Boolean, se
                 contentScale = ContentScale.Crop,
             )
         }
-        LocalGif(m.uri, m.name, Modifier.fillMaxSize().then(if (selected) Modifier.padding(10.dp).clip(RoundedCornerShape(10.dp)) else Modifier))
         if (m.isVideo) Icon(Ic.Play, null, tint = Color.White, modifier = Modifier.align(Alignment.BottomStart).padding(6.dp).size(20.dp))
         if (backed) {
             Box(Modifier.align(Alignment.BottomEnd).padding(5.dp).size(20.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.6f)), contentAlignment = Alignment.Center) {
-                Icon(Ic.Cloud, tr("Backup feito", "Backed up"), tint = Color.White, modifier = Modifier.size(13.dp))
+                Icon(Ic.Cloud, tr(R.string.backed_up), tint = Color.White, modifier = Modifier.size(13.dp))
             }
         }
         if (selMode) {
@@ -6121,14 +6286,14 @@ private fun LocalMediaViewer(items: List<LocalMedia>, start: Int, backed: Set<St
                 Box(Modifier.fillMaxWidth().padding(top = top).height(56.dp).padding(horizontal = 10.dp)) {
                     val capsule = Modifier.height(44.dp).widthIn(min = 56.dp).videoGlass(if (lite) null else infoBackdrop, Pill)
                     Box(capsule.align(Alignment.CenterStart), contentAlignment = Alignment.Center) {
-                        IconButton(onClick = onClose) { Icon(Ic.Back, tr("Voltar", "Back"), tint = Color.White) }
+                        IconButton(onClick = onClose) { Icon(Ic.Back, tr(R.string.back), tint = Color.White) }
                     }
                     Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(fmtLongDay(shownMs), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                         Text(fmtTime(shownMs), color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp, maxLines = 1)
                     }
                     Box(capsule.align(Alignment.CenterEnd), contentAlignment = Alignment.Center) {
-                        IconButton(enabled = cur != null, onClick = { showInfo = true }) { Icon(Ic.Info, tr("Informações", "Details"), tint = Color.White) }
+                        IconButton(enabled = cur != null, onClick = { showInfo = true }) { Icon(Ic.Info, tr(R.string.details), tint = Color.White) }
                     }
                 }
             }
@@ -6159,7 +6324,6 @@ private fun LocalMediaViewer(items: List<LocalMedia>, start: Int, backed: Set<St
                                         .clickable { scope.launch { pager.scrollToPage(i) } },
                                 ) {
                                     if (tb != null) androidx.compose.foundation.Image(tb.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                                    LocalGif(m.uri, m.name, Modifier.fillMaxSize())
                                 }
                             }
                         }
@@ -6170,11 +6334,11 @@ private fun LocalMediaViewer(items: List<LocalMedia>, start: Int, backed: Set<St
                     ViewerActionBar(
                         if (lite) null else infoBackdrop,
                         listOf(
-                            ViewerAct(if (isBacked) Ic.Cloud else Ic.Upload, tr("Enviar", "Upload"), cur != null, if (isBacked) accentColor else Color.White) {
-                                if (!isBacked) cur?.let { onUpload(it); Toast.makeText(ctx, tr("Enviando… acompanhe em Transferências", "Uploading… follow it in Transfers"), Toast.LENGTH_SHORT).show() }
+                            ViewerAct(if (isBacked) Ic.Cloud else Ic.Upload, tr(R.string.upload), cur != null, if (isBacked) accentColor else Color.White) {
+                                if (!isBacked) cur?.let { onUpload(it); Toast.makeText(ctx, tr(R.string.uploading_follow_it_in_transfers), Toast.LENGTH_SHORT).show() }
                             },
-                            ViewerAct(Ic.Share, tr("Compartilhar", "Share"), cur != null) { cur?.let { shareOrOpenLocal(ctx, it, true) } },
-                            ViewerAct(Ic.OpenNew, tr("Abrir em outro app", "Open in another app"), cur != null) { cur?.let { shareOrOpenLocal(ctx, it, false) } },
+                            ViewerAct(Ic.Share, tr(R.string.share), cur != null) { cur?.let { shareOrOpenLocal(ctx, it, true) } },
+                            ViewerAct(Ic.OpenNew, tr(R.string.open_in_another_app), cur != null) { cur?.let { shareOrOpenLocal(ctx, it, false) } },
                         ),
                     )
                 }
@@ -6236,7 +6400,7 @@ private fun LocalInfoSheet(m: LocalMedia, backedUp: Boolean, onDismiss: () -> Un
         }
         InfoCard {
             Text(m.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-            InfoChip(if (backedUp) tr("Já está no cofre", "Already in the vault") else tr("Ainda sem backup", "Not backed up yet"))
+            InfoChip(if (backedUp) tr(R.string.already_in_the_vault) else tr(R.string.not_backed_up_yet))
         }
     }
 }
@@ -6260,20 +6424,19 @@ private fun LocalAlbumTall(al: LocalAlbum, modifier: Modifier, active: Boolean =
     Box(modifier) {
     TallCard(
         al.name, Modifier.fillMaxSize(),
-        subtitle = if (al.done || active) null else tr("${fmtCount(al.pending.size)} sem backup", "${fmtCount(al.pending.size)} not backed up"),
+        subtitle = if (al.done || active) null else tr(R.string.x_not_backed_up, fmtCount(al.pending.size)),
         badge = if (active || (al.done && !off)) Ic.CloudDone else Ic.CloudOff,
-        badgeDesc = if (al.done && !off) tr("Backup feito", "Backed up") else if (active) tr("Backup ativo", "Backup on") else if (off) tr("Backup desligado", "Backup off") else tr("Sem backup", "Not backed up"),
+        badgeDesc = if (al.done && !off) tr(R.string.backed_up) else if (active) tr(R.string.backup_on) else if (off) tr(R.string.backup_off) else tr(R.string.not_backed_up),
         onLong = { menu = true }, onClick = onClick,
     ) {
         val b = thumb
         if (b != null) androidx.compose.foundation.Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else Icon(Ic.Folder, null, tint = cs.onSurfaceVariant, modifier = Modifier.align(Alignment.Center).size(32.dp))
-        al.cover?.let { LocalGif(it, null, Modifier.fillMaxSize()) }
     }
     if (pinned) Box(
         Modifier.align(Alignment.TopStart).padding(8.dp).size(26.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.6f)),
         contentAlignment = Alignment.Center,
-    ) { Icon(Ic.Pin, tr("Fixada", "Pinned"), tint = Color.White, modifier = Modifier.size(16.dp)) }
+    ) { Icon(Ic.Pin, tr(R.string.pinned), tint = Color.White, modifier = Modifier.size(16.dp)) }
     GlassMenu(menu, { menu = false }, minWidth = 0.dp, centered = true) {
         Row(
             Modifier.clickable { menu = false; prefs.pinnedFolders = if (pinned) prefs.pinnedFolders - al.key else prefs.pinnedFolders + al.key }
@@ -6282,7 +6445,7 @@ private fun LocalAlbumTall(al: LocalAlbum, modifier: Modifier, active: Boolean =
         ) {
             Icon(Ic.Pin, null, tint = cs.onSurface, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(8.dp))
-            Text(if (pinned) tr("Desafixar", "Unpin") else tr("Fixar", "Pin"), fontSize = 14.sp, maxLines = 1)
+            Text(if (pinned) tr(R.string.unpin) else tr(R.string.pin), fontSize = 14.sp, maxLines = 1)
         }
     }
     }

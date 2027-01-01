@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
@@ -52,7 +51,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -72,8 +70,6 @@ import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
-import com.kyant.backdrop.shadow.InnerShadow
-import com.kyant.backdrop.shadow.Shadow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -111,6 +107,8 @@ fun LiquidBottomBar(
     val dark = cs.background.luminance() < 0.5f
     val containerColor = glassTint(style, dark)
     val labelColor = cs.onSurface.copy(alpha = 0.72f)
+    // Cor das abas vistas através da lente: branca no escuro, escura no claro (branco sumia no fundo claro).
+    val lensColor = if (dark) Color.White else cs.onSurface
     val tabsCount = tabs.size
     val tabsBackdrop = rememberLayerBackdrop()
     val getTab by rememberUpdatedState(selectedTab)
@@ -209,7 +207,7 @@ fun LiquidBottomBar(
         }
         val lensTabsContent: @Composable RowScope.() -> Unit = {
             tabs.forEachIndexed { i, t ->
-                BarTabItem(t, Color.White, bold = true) { if (i == getTab()) onReselect(i) else currentIndex = i }
+                BarTabItem(t, lensColor, bold = true) { if (i == getTab()) onReselect(i) else currentIndex = i }
             }
         }
 

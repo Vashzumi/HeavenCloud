@@ -31,6 +31,7 @@ class VaultApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        stringsContext = this
         // Guarda o motivo de uma falha fatal: na próxima abertura o app mostra o texto para o usuário copiar e enviar.
         val old = Thread.getDefaultUncaughtExceptionHandler()
         AppLog.init(this)
@@ -52,8 +53,11 @@ class VaultApp : Application(), ImageLoaderFactory {
         runCatching { prefs.clearLegacyAi() }
         sync = SyncManager(this, prefs, vault)
         getSystemService(NotificationManager::class.java)
-            .createNotificationChannel(NotificationChannel("transfers", "Transferências", NotificationManager.IMPORTANCE_LOW))
+            .createNotificationChannel(NotificationChannel("transfers", tr(R.string.transfers), NotificationManager.IMPORTANCE_LOW))
         td.start()
         sync.refreshSchedule()
+        sync.watchNetwork()
+        Thread { AppLog.freezes() }.start()
+        UpdateScheduler.apply(this, prefs.updateNotify)
     }
 }

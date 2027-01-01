@@ -1,6 +1,9 @@
 package app.vault7th
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -17,8 +20,11 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.unit.dp
 import app.vault7th.glass.GlassStyle
 import app.vault7th.glass.glassTint
@@ -107,23 +113,23 @@ fun GlassMenuHost(backdrop: Backdrop, style: GlassStyle) {
     }
 }
 
-private class SheetState(val token: Any, val dismiss: () -> Unit, val content: @Composable ColumnScope.() -> Unit)
+private class SheetState(val token: Any, val bottom: Boolean, val dismiss: () -> Unit, val content: @Composable ColumnScope.() -> Unit)
 
 private object SheetSlot { var current by mutableStateOf<SheetState?>(null) }
 
 /** Janela em liquid glass, desenhada pelo MainShell (no lugar de um Dialog, que não enxerga o fundo). */
 @Composable
-fun GlassSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+fun GlassSheet(onDismiss: () -> Unit, bottom: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     val token = remember { Any() }
     DisposableEffect(Unit) { onDispose { if (SheetSlot.current?.token === token) SheetSlot.current = null } }
-    SideEffect { SheetSlot.current = SheetState(token, onDismiss, content) }
+    SideEffect { SheetSlot.current = SheetState(token, bottom, onDismiss, content) }
 }
 
 @Composable
 fun GlassSheetHost(backdrop: Backdrop, style: GlassStyle) {
     val sheet = SheetSlot.current ?: return
     BackHandler { sheet.dismiss() }
-    val shape = RoundedCornerShape(32.dp)
+    val shape = if (sheet.bottom) RoundedCornerShape(topStart = 36.dp, topEnd = 36.dp) else RoundedCornerShape(32.dp)
     val cs = MaterialTheme.colorScheme
     val tint = glassTint(style, cs.background.luminance() < 0.5f).let { it.copy(alpha = (it.alpha + 0.25f).coerceAtMost(0.92f)) }
     val glassMod = if (LocalLite.current) Modifier.clip(shape).background(cs.surfaceContainerHigh)
@@ -133,6 +139,10 @@ fun GlassSheetHost(backdrop: Backdrop, style: GlassStyle) {
         effects = { vibrancy(); blur(style.blur.toPx() * 3f); lens(20.dp.toPx(), 32.dp.toPx()) },
         onDrawSurface = { drawRect(tint) },
     )
+    if (sheet.bottom) {
+        BottomGlassCard(sheet, glassMod, shape)
+        return
+    }
     Box(
         Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.35f))
             .pointerInput(sheet.token) { detectTapGestures { sheet.dismiss() } }.systemBarsPadding().imePadding(),
@@ -144,6 +154,48 @@ fun GlassSheetHost(backdrop: Backdrop, style: GlassStyle) {
                 .pointerInput(Unit) { detectTapGestures { } }.padding(16.dp),
             content = sheet.content,
         )
+        }
+    }
+}
+
+/** Cartão preso embaixo: sobe ao abrir; fecha tocando fora, no voltar ou puxando a alça para baixo. */
+@Composable
+private fun BottomGlassCard(sheet: SheetState, glassMod: Modifier, shape: androidx.compose.ui.graphics.Shape) {
+    val cs = MaterialTheme.colorScheme
+    val slide = remember(sheet.token) { Animatable(1f) }
+    var height by remember(sheet.token) { mutableIntStateOf(3000) }
+    var pulled by remember(sheet.token) { mutableFloatStateOf(0f) }
+    LaunchedEffect(sheet.token) { slide.animateTo(0f, spring(0.85f, 380f)) }
+    val dismiss by rememberUpdatedState(sheet.dismiss)
+    Box(
+        Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.35f))
+            .pointerInput(sheet.token) { detectTapGestures { dismiss() } }.statusBarsPadding(),
+        contentAlignment = androidx.compose.ui.Alignment.BottomCenter,
+    ) {
+        CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides cs.onSurface) {
+            Column(
+                Modifier.fillMaxWidth()
+                    .onSizeChanged { height = it.height }
+                    .offset { IntOffset(0, (slide.value * height + pulled).roundToInt()) }
+                    .then(glassMod).clip(shape)
+                    .pointerInput(Unit) { detectTapGestures { } }
+                    .navigationBarsPadding().imePadding(),
+            ) {
+                Box(
+                    Modifier.fillMaxWidth().height(30.dp).pointerInput(sheet.token) {
+                        detectVerticalDragGestures(
+                            onDragEnd = { if (pulled > 90.dp.toPx()) dismiss() else pulled = 0f },
+                            onDragCancel = { pulled = 0f },
+                        ) { _, dy -> pulled = (pulled + dy).coerceAtLeast(0f) }
+                    },
+                    contentAlignment = androidx.compose.ui.Alignment.Center,
+                ) { Box(Modifier.size(36.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(cs.onSurfaceVariant.copy(alpha = 0.6f))) }
+                Column(
+                    Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp).padding(bottom = 20.dp),
+                    content = sheet.content,
+                )
+            }
         }
     }
 }

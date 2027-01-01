@@ -54,11 +54,29 @@ class Prefs(ctx: Context) {
     var secureScreen: Boolean
         get() = sp.getBoolean("secureScreen", false)
         set(v) = sp.edit().putBoolean("secureScreen", v).apply()
+    /** Versão nova: verificar ao abrir, mostrar janela e qual versão já foi dispensada. */
+    var updateNotify: Boolean
+        get() = sp.getBoolean("updNotify", true)
+        set(v) = sp.edit().putBoolean("updNotify", v).apply()
+    var updatePopup: Boolean
+        get() = sp.getBoolean("updPopup", true)
+        set(v) = sp.edit().putBoolean("updPopup", v).apply()
+    var updateDismissed: String
+        get() = sp.getString("updSkip", "") ?: ""
+        set(v) = sp.edit().putString("updSkip", v).apply()
+    /** Última versão que já gerou notificação (para não repetir). */
+    var updateNotified: String
+        get() = sp.getString("updNotified", "") ?: ""
+        set(v) = sp.edit().putString("updNotified", v).apply()
     fun clearLegacyAi() { sp.edit().remove("aiMode").remove("geminiKey").apply() }
     /** Velocidade (estilo Nagram): mais downloads / envios ao mesmo tempo. Pode pesar a rede; vem desligado. */
     var speedDownload: Boolean
         get() = sp.getBoolean("speedDownload", false)
         set(v) = sp.edit().putBoolean("speedDownload", v).apply()
+    /** Experimental: tocar vídeos e músicas enquanto baixam. */
+    var streamMedia: Boolean
+        get() = sp.getBoolean("streamMedia", false)
+        set(v) = sp.edit().putBoolean("streamMedia", v).apply()
     var speedUpload: Boolean
         get() = sp.getBoolean("speedUpload", false)
         set(v) = sp.edit().putBoolean("speedUpload", v).apply()
@@ -81,6 +99,10 @@ class Prefs(ctx: Context) {
     var createdAlbums: Set<String>
         get() = createdAlbumsState
         set(v) { createdAlbumsState = v.toSet(); sp.edit().putStringSet("createdAlbums", v.toSet()).apply() }
+    /** Backup automático só com Wi-Fi (em dados móveis fica esperando). */
+    var syncWifiOnly: Boolean
+        get() = sp.getBoolean("syncWifiOnly", false)
+        set(v) = sp.edit().putBoolean("syncWifiOnly", v).apply()
     var syncEnabled: Boolean
         get() = sp.getBoolean("syncEnabled", true)
         set(v) = sp.edit().putBoolean("syncEnabled", v).apply()
@@ -126,9 +148,12 @@ class Prefs(ctx: Context) {
     var galleryCols: Int
         get() = sp.getInt("galleryCols", 4)
         set(v) = sp.edit().putInt("galleryCols", v).apply()
-    /** Cor de destaque em ARGB; 0 = padrão (vermelho carmesim). */
+    /** Cor de destaque em ARGB; 0 = "Padrão" (Lavanda). */
     var accent: Int
-        get() = sp.getInt("accent", 0)
+        get() {
+            val c: Int = sp.getInt("accent", 0)
+            return if (c == 0xFFA884FF.toInt()) 0 else c
+        }
         set(v) = sp.edit().putInt("accent", v).apply()
     private var themeState by androidx.compose.runtime.mutableIntStateOf(sp.getInt("theme", 0))
     /** 0 = automático (sistema), 1 = escuro, 2 = branco (claro) */
@@ -151,17 +176,25 @@ class Prefs(ctx: Context) {
     /** Sobe quando o arquivo da fonte personalizada é trocado (força recarregar). */
     var fontRev by androidx.compose.runtime.mutableIntStateOf(0)
 
-    private var animateGifsState by androidx.compose.runtime.mutableStateOf(sp.getBoolean("animateGifs", false))
-    /** Aparência: GIFs animados também nas grades, capas e miniaturas. */
-    var animateGifs: Boolean
-        get() = animateGifsState
-        set(v) { animateGifsState = v; sp.edit().putBoolean("animateGifs", v).apply() }
-
     private var mosaicState by androidx.compose.runtime.mutableStateOf(sp.getBoolean("galleryMosaic", false))
     /** Exibição da Galeria: false = grade quadrada, true = Mosaico (linhas justificadas, respeitando a proporção de cada foto). */
     var galleryMosaic: Boolean
         get() = mosaicState
         set(v) { mosaicState = v; sp.edit().putBoolean("galleryMosaic", v).apply() }
+
+    private var storyCardsState by androidx.compose.runtime.mutableStateOf(sp.getBoolean("storyCards", true))
+    /** Aparência: cartões de história no topo da Galeria. */
+    private var storyOrderState by androidx.compose.runtime.mutableStateOf(sp.getString("storyOrder", "").orEmpty())
+    var storyOrder: String
+        get() = storyOrderState
+        set(v) { storyOrderState = v; sp.edit().putString("storyOrder", v).apply() }
+    private var storyOffState by androidx.compose.runtime.mutableStateOf(sp.getStringSet("storyOff", emptySet())?.toSet() ?: emptySet())
+    var storyOff: Set<String>
+        get() = storyOffState
+        set(v) { storyOffState = v.toSet(); sp.edit().putStringSet("storyOff", v.toSet()).apply() }
+    var storyCards: Boolean
+        get() = storyCardsState
+        set(v) { storyCardsState = v; sp.edit().putBoolean("storyCards", v).apply() }
 
     private var liteModeState by androidx.compose.runtime.mutableIntStateOf(sp.getInt("liteMode", 0))
     /** 0 = automático (economia de bateria / aparelho fraco), 1 = sempre leve, 2 = nunca. */
@@ -217,9 +250,9 @@ class TdService(private val app: Application, private val prefs: Prefs) {
                 p.systemLanguageCode = "pt"
                 p.deviceModel = Build.MODEL ?: "Android"
                 p.systemVersion = Build.VERSION.RELEASE ?: ""
-                p.applicationVersion = "1.1"
+                p.applicationVersion = "1.2"
                 client?.send(p, Client.ResultHandler { r ->
-                    if (r is TdApi.Error) auth.value = AuthState.Unsupported("Erro TDLib: ${r.message}")
+                    if (r is TdApi.Error) auth.value = AuthState.Unsupported(tr(R.string.tdlib_error_x, r.message))
                 })
             }
             is TdApi.AuthorizationStateWaitPhoneNumber -> auth.value = AuthState.WaitPhone
@@ -240,7 +273,7 @@ class TdService(private val app: Application, private val prefs: Prefs) {
         suspendCancellableCoroutine { c: CancellableContinuation<T> ->
             val cl = client
             if (cl == null) {
-                c.resumeWithException(IllegalStateException("TDLib não iniciado"))
+                c.resumeWithException(IllegalStateException(tr(R.string.tdlib_not_started)))
             } else {
                 cl.send(fn, Client.ResultHandler { r ->
                     if (r is TdApi.Error) {

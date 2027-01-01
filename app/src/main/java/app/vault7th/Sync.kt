@@ -7,7 +7,10 @@ import android.app.job.JobScheduler
 import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.MediaStore
@@ -22,7 +25,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
-import org.json.JSONObject
 import java.io.File
 
 /** Pasta do celular vigiada. [since]: só envia arquivos modificados depois desse instante (ms). */
@@ -51,31 +53,61 @@ class SyncManager(private val app: Application, private val prefs: Prefs, privat
         (0 until a.length()).map { val o = a.getJSONObject(it); SyncFolder(o.getString("u"), o.optLong("s", 0L)) }
     }.getOrDefault(emptyList())
 
-    private fun saveFolders(l: List<SyncFolder>) {
-        val a = JSONArray()
-        l.forEach { a.put(JSONObject().put("u", it.uri).put("s", it.since)) }
-        prefs.syncFolders = a.toString()
-        folders.value = l
+    val wifiOnly = MutableStateFlow(prefs.syncWifiOnly)
+
+    private fun onWifi(): Boolean {
+        val cm = app.getSystemService(ConnectivityManager::class.java)
+        return cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+    }
+
+    private fun waitingWifi() = prefs.syncWifiOnly && !onWifi()
+
+    fun setWifiOnly(on: Boolean) {
+        prefs.syncWifiOnly = on
+        wifiOnly.value = on
+        // O requisito de rede faz parte do agendamento: agenda de novo.
+        SyncScheduler.cancel(app)
         refreshSchedule()
+        if (waitingWifi()) hold() else scanNow()
+    }
+
+    /** Fora do Wi-Fi: tira o backup automático da fila; ele volta na próxima verificação com Wi-Fi. */
+    private fun hold() {
+        scope.launch {
+            vault.ready.first { it }
+            if (!waitingWifi()) return@launch
+            val keys = vault.holdAutoUploads()
+            if (keys.isNotEmpty()) synchronized(done) {
+                done.removeAll(keys)
+                runCatching { doneFile.writeText(done.joinToString("") { it + "\n" }) }
+            }
+            lastMsg.value = tr(R.string.waiting_for_wifi)
+        }
+    }
+
+    /** Chamado uma vez, na abertura do app: acompanha a troca entre Wi-Fi e dados móveis. */
+    fun watchNetwork() {
+        var last: Boolean? = null
+        fun changed(wifi: Boolean) {
+            if (wifi == last) return
+            last = wifi
+            if (!prefs.syncWifiOnly) return
+            if (wifi) scanNow() else hold()
+        }
+        runCatching {
+            app.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+                    changed(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
+                override fun onLost(network: Network) = changed(false)
+            })
+        }.onFailure { AppLog.error("Falha ao acompanhar a rede", it.message ?: "") }
+        if (waitingWifi()) hold()
     }
 
     fun label(uri: String): String {
         val id = runCatching { DocumentsContract.getTreeDocumentId(Uri.parse(uri)) }.getOrDefault("")
         val path = id.substringAfter(':', "")
-        return if (path.isEmpty()) "Armazenamento interno" else path
-    }
-
-    fun addFolder(uri: Uri, includeExisting: Boolean) {
-        runCatching { app.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        val s = uri.toString()
-        if (folders.value.any { it.uri == s }) return
-        saveFolders(folders.value + SyncFolder(s, if (includeExisting) 0L else System.currentTimeMillis()))
-        scanNow()
-    }
-
-    fun removeFolder(f: SyncFolder) {
-        runCatching { app.contentResolver.releasePersistableUriPermission(Uri.parse(f.uri), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        saveFolders(folders.value.filter { it.uri != f.uri })
+        return if (path.isEmpty()) tr(R.string.internal_storage) else path
     }
 
     fun setEnabled(on: Boolean) {
@@ -138,7 +170,8 @@ class SyncManager(private val app: Application, private val prefs: Prefs, privat
                 .filter { (m, k) -> k !in done && (m.name + "|" + m.size) !in busy }
             if (fresh.isEmpty()) continue
             val keys = fresh.associate { it.first.uri to it.second }
-            vault.upload(fresh.map { it.first.uri }, "", false, al.name) { uri -> keys[uri]?.let(::markDone) }
+            if (waitingWifi()) break
+            vault.upload(fresh.map { it.first.uri }, "", false, al.name, { uri -> keys[uri]?.let(::markDone) }, keys)
             count += fresh.size
         }
         return count
@@ -177,6 +210,7 @@ class SyncManager(private val app: Application, private val prefs: Prefs, privat
     /** Procura arquivos novos nas pastas e coloca na fila de envio. Devolve quantos foram enviados. */
     suspend fun scan(): Int = kotlinx.coroutines.withContext(Dispatchers.IO) { mutex.withLock {
         if (!active()) return@withLock 0
+        if (waitingWifi()) { lastMsg.value = tr(R.string.waiting_for_wifi); return@withLock 0 }
         scanning.value = true
         try {
             withTimeoutOrNull(60_000) { vault.ready.first { it } } ?: return@withLock 0
@@ -198,13 +232,14 @@ class SyncManager(private val app: Application, private val prefs: Prefs, privat
                 }
             }
             if (fresh.isEmpty()) {
-                lastMsg.value = if (fromFolders > 0) "Enviando $fromFolders arquivo(s) novo(s)… acompanhe em Transferências." else "Nada novo para enviar."
+                lastMsg.value = if (fromFolders > 0) tr(R.string.uploading_x_new_file_s_follow, fromFolders) else tr(R.string.nothing_new_to_upload)
                 return@withLock fromFolders
             }
             // Um envio por pasta de origem: a legenda guarda de qual pasta do celular veio cada arquivo.
+            if (waitingWifi()) { lastMsg.value = tr(R.string.waiting_for_wifi); return@withLock fromFolders }
             val keys = fresh.associate { it.uri to it.key }
-            fresh.groupBy { it.origin }.forEach { (org, es) -> vault.upload(es.map { it.uri }, "", false, org) { uri -> keys[uri]?.let(::markDone) } }
-            lastMsg.value = "Enviando ${fresh.size} arquivo(s) novo(s)… acompanhe em Transferências."
+            fresh.groupBy { it.origin }.forEach { (org, es) -> vault.upload(es.map { it.uri }, "", false, org, { uri -> keys[uri]?.let(::markDone) }, keys) }
+            lastMsg.value = tr(R.string.uploading_x_new_file_s_follow, fresh.size)
             fresh.size + fromFolders
         } finally {
             scanning.value = false
@@ -243,7 +278,7 @@ object SyncScheduler {
 
     private fun periodic(ctx: Context) = JobInfo.Builder(ID_PERIODIC, ComponentName(ctx, SyncJobService::class.java))
         .setPeriodic(15 * 60 * 1000L)
-        .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+        .network(ctx)
         .setPersisted(true)
         .build()
 
@@ -254,8 +289,16 @@ object SyncScheduler {
         .addTriggerContentUri(JobInfo.TriggerContentUri(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS))
         .setTriggerContentUpdateDelay(2000)
         .setTriggerContentMaxDelay(10000)
-        .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+        .network(ctx)
         .build()
+
+    private fun JobInfo.Builder.network(ctx: Context): JobInfo.Builder =
+        if (!(ctx.applicationContext as VaultApp).prefs.syncWifiOnly) setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+        else setRequiredNetwork(
+            NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                // Sem isto, o Wi-Fi com VPN ligada não conta.
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN).build(),
+        )
 
     fun cancel(ctx: Context) {
         runCatching {

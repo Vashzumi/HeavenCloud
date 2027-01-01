@@ -8,20 +8,14 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Registro de falhas e erros: cada ocorrência vira um .txt em Download/HeavenCloud/Logs,
+ * Registro de falhas: só quando o app fecha sozinho é criado um .txt em Download/HeavenCloud/Logs,
  * sem o usuário precisar fazer nada. Para enviar a quem está ajudando, é só pegar o arquivo nessa pasta.
  */
 object AppLog {
     private const val DIR = "Download/HeavenCloud/Logs"
     private var app: Context? = null
-    private val io = Executors.newSingleThreadExecutor()
-    private val recent = ConcurrentHashMap<String, Long>()
-    private val count = AtomicInteger(0)
 
     fun init(ctx: Context) { app = ctx.applicationContext }
 
@@ -30,19 +24,54 @@ object AppLog {
         write("falha", "Thread: $thread\n" + android.util.Log.getStackTraceString(e).take(8000))
     }
 
-    /** Erro que o usuário viu (envio, download etc.). */
-    fun error(what: String, detail: String) = enqueue("erro", "$what\n$detail")
+    /**
+     * Travamento (app sem resposta) ou queda nativa: o processo morre sem passar pelo [crash], então o motivo é
+     * lido do Android na abertura seguinte (Android 11 ou superior).
+     */
+    fun freezes() {
+        val ctx = app ?: return
+        if (Build.VERSION.SDK_INT < 30) return
+        runCatching {
+            val sp = ctx.getSharedPreferences("applog", Context.MODE_PRIVATE)
+            val since = sp.getLong("exitSeen", 0L)
+            val exits = ctx.getSystemService(android.app.ActivityManager::class.java).getHistoricalProcessExitReasons(ctx.packageName, 0, 5)
+            // Na primeira execução só marca o ponto de partida, sem registrar o que é antigo.
+            if (since > 0L) exits.filter {
+                it.timestamp > since && (it.reason == android.app.ApplicationExitInfo.REASON_ANR || it.reason == android.app.ApplicationExitInfo.REASON_CRASH_NATIVE)
+            }.forEach {
+                // O rastro da queda nativa é binário; só o do travamento é texto.
+                val trace = if (it.reason != android.app.ApplicationExitInfo.REASON_ANR) ""
+                else it.traceInputStream?.bufferedReader()?.use { r -> r.readText().take(8000) }.orEmpty()
+                write("travamento", "${it.description.orEmpty()}\n$trace")
+            }
+            sp.edit().putLong("exitSeen", System.currentTimeMillis()).apply()
+        }
+    }
 
-    private fun enqueue(kind: String, text: String) {
-        // Mesmo erro repetido só vale uma vez a cada 5 minutos, e no máximo 40 arquivos por abertura do app.
-        val key = kind + text.take(120)
-        val now = System.currentTimeMillis()
-        val last = recent[key]
-        if (last != null && now - last < 300_000) return
-        if (count.get() >= 40) return
-        recent[key] = now
-        count.incrementAndGet()
-        io.execute { write(kind, text) }
+    /** Erro comum (envio, download etc.): só vai para o log do sistema, sem criar arquivo. */
+    fun error(what: String, detail: String) {
+        android.util.Log.w("HeavenCloud", "$what\n$detail")
+    }
+
+    /** Os 3 registros mais recentes (para "Enviar log" na aba Sobre), ou null se não houver. */
+    fun latestText(ctx: Context): String? {
+        val out = StringBuilder()
+        runCatching {
+            val base = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            ctx.contentResolver.query(
+                base, arrayOf(MediaStore.MediaColumns._ID),
+                "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?", arrayOf("$DIR%"),
+                "${MediaStore.MediaColumns.DATE_ADDED} DESC",
+            )?.use { c ->
+                var n = 0
+                while (n < 3 && c.moveToNext()) {
+                    val uri = android.content.ContentUris.withAppendedId(base, c.getLong(0))
+                    ctx.contentResolver.openInputStream(uri)?.use { out.append(it.bufferedReader().readText().take(8000)).append("\n----\n") }
+                    n++
+                }
+            }
+        }
+        return out.toString().ifBlank { null }
     }
 
     private fun write(kind: String, text: String) {
@@ -50,7 +79,7 @@ object AppLog {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val name = "HeavenCloud-$kind-$stamp.txt"
         val body = buildString {
-            append("Heaven Cloud 1.1\n")
+            append("Heaven Cloud 1.2\n")
             append("Quando: ").append(SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault()).format(Date())).append('\n')
             append("Aparelho: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(" · Android ").append(Build.VERSION.RELEASE).append('\n')
             append("Tipo: ").append(kind).append("\n\n").append(text).append('\n')
