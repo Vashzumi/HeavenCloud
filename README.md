@@ -6,7 +6,7 @@
 
 **Your personal cloud on Telegram, with the feel of a gallery app.**
 
-[![Release](https://img.shields.io/badge/release-v1.2-007ec6?style=for-the-badge)](https://github.com/Vashzumi/HeavenCloud/releases/latest)
+[![Release](https://img.shields.io/badge/release-v1.2.1-007ec6?style=for-the-badge)](https://github.com/Vashzumi/HeavenCloud/releases/latest)
 [![MIT License](https://img.shields.io/badge/license-MIT-e97132?style=for-the-badge)](LICENSE)
 <br>
 [![Downloads](https://img.shields.io/github/downloads/Vashzumi/HeavenCloud/total?label=downloads&style=for-the-badge&color=44bb00)](https://github.com/Vashzumi/HeavenCloud/releases)
@@ -64,7 +64,7 @@ Heaven Cloud stores your photos, videos and files in the **Saved Messages** of y
 - **Folders, search and sorting** by name, date or size.
 - **Pinned folders** and **custom folder covers**, picked from any thumbnail.
 - **Built-in PDF reader**.
-- **Large files** — split into parts when over Telegram's limit.
+- **Large files** — free Telegram accounts are limited to **2 GB per file**. Larger files sent from the Files tab are **split into parts** automatically and **rejoined when you download** them to `Download/HeavenCloud`.
 - **Move, copy, rename and share**, plus a **Trash** with restore.
 
 ### Storage
