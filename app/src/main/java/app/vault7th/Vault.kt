@@ -844,8 +844,9 @@ class Vault(private val app: Application, private val td: TdService, private val
         transfers.update { l -> trimTransfers(l + added) }
         for ((i, uri) in uris.withIndex()) {
             val (name, size) = metas[i]
-            // Pasta do celular de onde o arquivo vem (para a pesquisa "Pastas de origem").
-            val org = origin ?: resolveOrigin(uri)
+            // Pasta do celular de onde o arquivo vem: serve à Galeria (cards e "Pastas de origem").
+            // O que é enviado pela aba Arquivos não leva esse nome na legenda.
+            val org = if (asFile) "" else origin ?: resolveOrigin(uri)
             val tid = first + i
             val w = if (size > DL_BIG_BYTES) DL_PARALLEL else 1
             val job = scope.launch(Dispatchers.IO) {
