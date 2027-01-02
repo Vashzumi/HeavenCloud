@@ -19,8 +19,8 @@ android {
         applicationId = "app.heavencloud"
         minSdk = 29
         targetSdk = 35
-        versionCode = 26
-        versionName = "1.2"
+        versionCode = 27
+        versionName = "1.2.1"
         buildConfigField("long", "BUILD_TIME", "${System.currentTimeMillis()}L")
         buildConfigField("int", "TG_API_ID", tgId.toString())
         buildConfigField("String", "TG_API_HASH", "\"$tgHash\"")

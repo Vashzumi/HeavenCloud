@@ -79,7 +79,7 @@ object AppLog {
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
         val name = "HeavenCloud-$kind-$stamp.txt"
         val body = buildString {
-            append("Heaven Cloud 1.2\n")
+            append("Heaven Cloud 1.2.1\n")
             append("Quando: ").append(SimpleDateFormat("dd/MM/yyyy HH:mm:ss", Locale.getDefault()).format(Date())).append('\n')
             append("Aparelho: ").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append(" · Android ").append(Build.VERSION.RELEASE).append('\n')
             append("Tipo: ").append(kind).append("\n\n").append(text).append('\n')
